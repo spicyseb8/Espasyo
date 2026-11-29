@@ -12,8 +12,7 @@ import {
 
 const region = {
   code: "04",
-  name: "CALABARZON",
-  regionCode: "IV-A",
+  name: "Region IV-A (CALABARZON)",
 };
 const province = {
   code: "34",
@@ -34,6 +33,7 @@ test("changing a region clears the selected province, city, and barangay", () =>
     province: null,
     city: null,
     barangay: null,
+    provinceRequired: false,
   });
   assert.deepEqual(selectPsgcRegion(null), EMPTY_PSGC_ADDRESS_SELECTION);
 });
@@ -44,6 +44,7 @@ test("changing a province clears its dependent city and barangay", () => {
     province,
     city,
     barangay,
+    provinceRequired: false,
   };
 
   assert.deepEqual(selectPsgcProvince(selection, { code: "41", name: "Batangas" }), {
@@ -51,6 +52,7 @@ test("changing a province clears its dependent city and barangay", () => {
     province: { code: "41", name: "Batangas" },
     city: null,
     barangay: null,
+    provinceRequired: false,
   });
 });
 
@@ -60,6 +62,7 @@ test("changing a city clears the selected barangay", () => {
     province,
     city,
     barangay,
+    provinceRequired: false,
   };
 
   assert.deepEqual(selectPsgcCity(selection, { code: "02", name: "Santa Rosa City" }), {
@@ -67,13 +70,14 @@ test("changing a city clears the selected barangay", () => {
     province,
     city: { code: "02", name: "Santa Rosa City" },
     barangay: null,
+    provinceRequired: false,
   });
 });
 
 test("selecting a direct-region city clears the province and barangay", () => {
   assert.deepEqual(
     selectPsgcIndependentCity(
-      { region, province, city, barangay },
+      { region, province, city, barangay, provinceRequired: false },
       { code: "133900000", name: "City of Manila" },
     ),
     {
@@ -81,6 +85,7 @@ test("selecting a direct-region city clears the province and barangay", () => {
       province: null,
       city: { code: "133900000", name: "City of Manila" },
       barangay: null,
+      provinceRequired: false,
     },
   );
 });
@@ -91,15 +96,20 @@ test("address formatting includes every selected level and optional street detai
     province,
     city,
     barangay,
+    provinceRequired: false,
   };
 
   assert.equal(
     formatPsgcAddress(selection, "Unit 5, Sampaguita Street"),
     "Region IV-A (CALABARZON), Laguna, Biñan City, Santo Tomas, Unit 5, Sampaguita Street",
   );
+  assert.equal(
+    formatPsgcAddress(selection, "   "),
+    "Region IV-A (CALABARZON), Laguna, Biñan City, Santo Tomas",
+  );
   const ncr = selectPsgcRegion({
     code: "13",
-    name: "National Capital Region",
+    name: "National Capital Region (NCR)",
   });
   const manila = selectPsgcIndependentCity(ncr, {
     code: "133900000",
@@ -113,7 +123,15 @@ test("address formatting includes every selected level and optional street detai
       }),
       barangay: { code: "001", name: "Barangay 1" },
     }),
-    "National Capital Region, City of Manila, Barangay 1",
+    "National Capital Region (NCR), City of Manila, Barangay 1",
+  );
+  assert.equal(
+    formatPsgcAddress({
+      ...selection,
+      province: null,
+      provinceRequired: true,
+    }),
+    "",
   );
   assert.equal(formatPsgcAddress(EMPTY_PSGC_ADDRESS_SELECTION), "");
 });

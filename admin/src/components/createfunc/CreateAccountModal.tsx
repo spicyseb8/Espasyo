@@ -155,7 +155,7 @@ export default function CreateAccountModal({
   const phoneError = fieldError("phoneNumber", form.phoneNumber, validatePhilippinePhone);
   const addressError =
     accountType === "user" && submitted && !form.address.trim()
-      ? "Select a region, city or municipality, and barangay."
+      ? "Select a region, province when applicable, city or municipality, and barangay."
       : "";
   const passwordRequirements = getPasswordRequirements(form.password);
 

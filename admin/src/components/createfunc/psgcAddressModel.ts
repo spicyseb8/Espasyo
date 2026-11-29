@@ -1,10 +1,14 @@
-import type { PsgcAddressOption } from "@/services/psgcAddress";
+export interface PsgcAddressOption {
+  code: string;
+  name: string;
+}
 
 export interface PsgcAddressSelection {
   region: PsgcAddressOption | null;
   province: PsgcAddressOption | null;
   city: PsgcAddressOption | null;
   barangay: PsgcAddressOption | null;
+  provinceRequired: boolean;
 }
 
 export const EMPTY_PSGC_ADDRESS_SELECTION: PsgcAddressSelection = {
@@ -12,6 +16,7 @@ export const EMPTY_PSGC_ADDRESS_SELECTION: PsgcAddressSelection = {
   province: null,
   city: null,
   barangay: null,
+  provinceRequired: false,
 };
 
 export function selectPsgcRegion(
@@ -22,6 +27,7 @@ export function selectPsgcRegion(
     province: null,
     city: null,
     barangay: null,
+    provinceRequired: false,
   };
 }
 
@@ -34,6 +40,7 @@ export function selectPsgcProvince(
     province,
     city: null,
     barangay: null,
+    provinceRequired: selection.provinceRequired,
   };
 }
 
@@ -46,6 +53,7 @@ export function selectPsgcIndependentCity(
     province: null,
     city,
     barangay: null,
+    provinceRequired: selection.provinceRequired,
   };
 }
 
@@ -68,30 +76,23 @@ export function selectPsgcBarangay(
 }
 
 export function getPsgcRegionLabel(region: PsgcAddressOption) {
-  const regionName = region.name.trim();
-  const regionNumber = region.regionCode?.trim();
-  if (!regionNumber || regionName.toLowerCase().includes("region")) {
-    return regionName;
-  }
-
-  return `Region ${regionNumber} (${regionName})`;
+  return region.name;
 }
 
 export function getPsgcMunicipalityLabel(city: PsgcAddressOption) {
   return city.name;
 }
 
-export function getPsgcParentProvinceCode(city: PsgcAddressOption) {
-  return city.provinceCode && city.provinceCode !== "0"
-    ? city.provinceCode
-    : undefined;
-}
-
 export function formatPsgcAddress(
   selection: PsgcAddressSelection,
   details = "",
 ) {
-  if (!selection.region || !selection.city || !selection.barangay) {
+  if (
+    !selection.region ||
+    !selection.city ||
+    !selection.barangay ||
+    (selection.provinceRequired && !selection.province)
+  ) {
     return "";
   }
 
