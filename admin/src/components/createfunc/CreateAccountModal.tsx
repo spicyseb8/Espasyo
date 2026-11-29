@@ -240,10 +240,7 @@ export default function CreateAccountModal({
       setTouched({});
       setSubmitted(false);
       onCreated?.();
-
-      if (accountType !== "user") {
-        setTimeout(() => onOpenChange(false), 1200);
-      }
+      onOpenChange(false);
     } catch (err) {
       console.error(
         "Create account error:",

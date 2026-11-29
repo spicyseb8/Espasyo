@@ -751,7 +751,7 @@ export default function CreateAssetModal({
         color: useWallColor ? color : undefined,
 
         metalness: assetType !== "furniture" ? Number(metalness) : undefined,
-        shareWithWalls:
+        sharedOnWalls:
           assetType === "floor" ? shareWithWalls : undefined,
 
         placement_surface:

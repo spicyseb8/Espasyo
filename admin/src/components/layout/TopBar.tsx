@@ -8,7 +8,7 @@ import {
   where,
 } from "firebase/firestore";
 
-import { Home, User, Activity, Box, Settings } from "lucide-react";
+import { Home, Activity, Box, Settings } from "lucide-react";
 
 import {
   Avatar,

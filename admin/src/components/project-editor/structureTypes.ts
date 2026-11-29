@@ -288,7 +288,7 @@ export function createManagedStructure(projectId: string, projectName: string, o
         ownerId,
         schemaVersion: 1,
         savedAt: new Date().toISOString(),
-        wallHeight: 3,
+        wallHeight: 2.6,
         wallThickness: 0.15,
         gridSize: 0.25,
         snapEnabled: true,

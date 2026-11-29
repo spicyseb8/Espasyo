@@ -451,7 +451,7 @@ test("stairs and markers survive structural save/reopen and validate their cross
     assert.deepEqual(validateStructuralProjectData(serialized), []);
     const reopened = loadManagedEditorFloors(serialized);
     assert.equal(reopened.floors[0].structure.stairs[0].totalRise, reopened.floors[0].structure.wallHeight);
-    assert.equal(reopened.floors[0].structure.stairs[0].totalRise, 3);
+    assert.equal(reopened.floors[0].structure.stairs[0].totalRise, 2.6);
     assert.equal(reopened.floors[0].structure.stairs[0].railings, true);
     assert.equal(reopened.floors[0].structure.stairs[0].treadThickness, 0.04);
     assert.deepEqual(reopened.floors[1].structure.stairLandings, placed[1].structure.stairLandings);

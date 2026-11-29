@@ -41,13 +41,16 @@ interface FirebaseWallAsset {
     shareWithWalls?:
         boolean;
 
+    sharedOnWalls?:
+        boolean;
+
     asset_status?:
         string;
 
     category:
         string;
 
-    price:
+    price?:
         number;
 
     pricePerPiece?:
@@ -211,6 +214,11 @@ async function getWallTextureUrl(
     data: FirebaseWallAsset,
     cacheable: boolean,
 ): Promise<string | undefined> {
+    const textureSource =
+        data.base_color_url?.trim() ||
+        data.diffuse_url?.trim() ||
+        data.base_color_path ||
+        data.diffuse_path;
 
     //--------------------------------------------------
     // Direct URL
@@ -218,18 +226,13 @@ async function getWallTextureUrl(
 
     if (
         data.asset_type === "wall" &&
-        (data.category === "paint" || data.color?.trim())
+        data.category.trim().toLowerCase() === "paint" &&
+        !textureSource
     ) {
         return undefined;
     }
 
-    return resolveStorageUrl(
-        data.base_color_url?.trim() ||
-        data.diffuse_url?.trim() ||
-        data.base_color_path ||
-        data.diffuse_path,
-        cacheable,
-    );
+    return resolveStorageUrl(textureSource, cacheable);
 }
 
 
@@ -279,15 +282,34 @@ async function loadWallMaterials():
     //--------------------------------------------------
 
     const assets = collection(db, "assets");
-    const [wallsSnapshot, sharedAssetsSnapshot] = await Promise.all([
+    const [
+        wallsSnapshot,
+        legacySharedAssetsSnapshot,
+        sharedAssetsSnapshot
+    ] = await Promise.all([
         getDocs(query(assets, where("asset_type", "==", "wall"))),
-        getDocs(query(assets, where("shareWithWalls", "==", true)))
+        getDocs(query(assets, where("shareWithWalls", "==", true))),
+        getDocs(query(assets, where("sharedOnWalls", "==", true)))
     ]);
-    const sharedFloorDocs = sharedAssetsSnapshot.docs.filter(document => {
-        const data = document.data() as FirebaseWallAsset;
-        return data.asset_type === "floor" && data.shareWithWalls === true;
-    });
-    const documents = [...wallsSnapshot.docs, ...sharedFloorDocs];
+    const sharedFloorDocs = new Map(
+        [
+            ...legacySharedAssetsSnapshot.docs,
+            ...sharedAssetsSnapshot.docs
+        ]
+            .filter(document => {
+                const data = document.data() as FirebaseWallAsset;
+                return data.asset_type === "floor" &&
+                    (data.sharedOnWalls === true || data.shareWithWalls === true);
+            })
+            .map(document => [document.id, document] as const)
+    );
+    const wallDocumentIds = new Set(wallsSnapshot.docs.map(document => document.id));
+    const documents = [
+        ...wallsSnapshot.docs,
+        ...Array.from(sharedFloorDocs.values()).filter(
+            document => !wallDocumentIds.has(document.id)
+        )
+    ];
 
     console.log("Admin wall material documents found:", documents.length);
 
@@ -309,7 +331,8 @@ async function loadWallMaterials():
 
                     if (
                         data.asset_type === "floor" &&
-                        (data.shareWithWalls !== true ||
+                        (data.sharedOnWalls !== true &&
+                            data.shareWithWalls !== true ||
                             data.asset_status?.trim().toLowerCase() !== "available")
                     ) {
                         return null;
@@ -375,6 +398,15 @@ async function loadWallMaterials():
                         data.pricePerPiece >= 0
                             ? data.pricePerPiece
                             : undefined;
+                    const pricePerSquareMeter =
+                        floorPricePerPiece !== undefined && length && width
+                            ? floorPricePerPiece / (length * width)
+                            : Number(data.price ?? 0);
+                    const priceConfigured = floorPricePerPiece !== undefined
+                        ? Boolean(length && width)
+                        : typeof data.price === "number" &&
+                            Number.isFinite(data.price) &&
+                            data.price >= 0;
 
 
                     //--------------------------------------------------
@@ -398,9 +430,21 @@ async function loadWallMaterials():
                             "wallFinish",
 
                         pricePerSquareMeter:
-                            floorPricePerPiece !== undefined && length && width
-                                ? floorPricePerPiece / (length * width)
-                                : Number(data.price ?? 0),
+                            pricePerSquareMeter,
+
+                        sourceCategory:
+                            data.category,
+
+                        ...(floorPricePerPiece !== undefined
+                            ? { pricePerPiece: floorPricePerPiece }
+                            : {}),
+
+                        ...(data.asset_type === "wall" &&
+                        data.category.toLowerCase() === "paint"
+                            ? { pricePerLiter: Number(data.price ?? 0) }
+                            : {}),
+
+                        priceConfigured,
 
                         length,
 

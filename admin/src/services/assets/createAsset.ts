@@ -20,6 +20,7 @@ export interface CreateAssetInput {
   pricePerPiece?: number;
   asset_status: AssetStatus;
   shareWithWalls?: boolean;
+  sharedOnWalls?: boolean;
 
   // Required for floors and image-based wall textures.
   // Values are converted to meters before this service is called.
@@ -132,7 +133,10 @@ export async function createAsset(
   formData.append("asset_status", input.asset_status);
 
   if (input.asset_type === "floor") {
-    formData.append("shareWithWalls", String(input.shareWithWalls ?? false));
+    const sharedOnWalls =
+      input.sharedOnWalls ?? input.shareWithWalls ?? false;
+    formData.append("sharedOnWalls", String(sharedOnWalls));
+    formData.append("shareWithWalls", String(sharedOnWalls));
   }
 
   // Send dimensions for floors and image-based wall textures.

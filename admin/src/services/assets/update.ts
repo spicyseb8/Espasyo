@@ -17,6 +17,7 @@ export interface UpdateAssetData {
     | "available"
     | "not_available";
   shareWithWalls?: boolean;
+  sharedOnWalls?: boolean;
 
   // Used for floor assets and image-based wall textures.
   // Values are in meters.
