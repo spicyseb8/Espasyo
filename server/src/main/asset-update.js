@@ -58,14 +58,26 @@ export function buildAssetUpdate(asset, input, fieldValue) {
     asset_status: input.asset_status,
   };
 
-  if (input.shareWithWalls !== undefined) {
+  if (
+    input.sharedOnWalls !== undefined ||
+    input.shareWithWalls !== undefined
+  ) {
+    const sharedOnWalls = input.sharedOnWalls ?? input.shareWithWalls;
     if (
       asset.asset_type !== "floor" ||
-      typeof input.shareWithWalls !== "boolean"
+      typeof sharedOnWalls !== "boolean"
     ) {
       throw invalid("Share with Walls is only available for floor assets.");
     }
-    updates.shareWithWalls = input.shareWithWalls;
+    if (
+      input.sharedOnWalls !== undefined &&
+      input.shareWithWalls !== undefined &&
+      input.sharedOnWalls !== input.shareWithWalls
+    ) {
+      throw invalid("Shared on Walls values must match.");
+    }
+    updates.sharedOnWalls = sharedOnWalls;
+    updates.shareWithWalls = sharedOnWalls;
   }
 
   if (hasLength && hasWidth) {

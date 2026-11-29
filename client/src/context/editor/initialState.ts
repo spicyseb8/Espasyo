@@ -37,7 +37,7 @@ export const initialState: EditorState = {
     selectedWindowId: null,
     activeFloorMaterialId: null,
     activeWallMaterialId: null,
-    wallHeight: 3,
+    wallHeight: 2.6,
     wallThickness: 0.15,
     snapEnabled: true,
     gridSize: 0.25,

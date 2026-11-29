@@ -407,14 +407,21 @@ router.post(
         throw new Error("Asset status is invalid.");
       }
 
-      let shareWithWalls = false;
-      if (assetType === "floor" && req.body.shareWithWalls !== undefined) {
-        const value = req.body.shareWithWalls;
-        if (value === true || value === "true") {
-          shareWithWalls = true;
-        } else if (value !== false && value !== "false") {
-          throw new Error("Share with Walls must be true or false.");
+      let sharedOnWalls = false;
+      const sharedValues = [
+        req.body.sharedOnWalls,
+        req.body.shareWithWalls,
+      ].filter(value => value !== undefined);
+      if (assetType === "floor" && sharedValues.length > 0) {
+        const parsedValues = sharedValues.map(value => {
+          if (value === true || value === "true") return true;
+          if (value === false || value === "false") return false;
+          throw new Error("Shared on Walls must be true or false.");
+        });
+        if (new Set(parsedValues).size > 1) {
+          throw new Error("Shared on Walls values must match.");
         }
+        sharedOnWalls = parsedValues[0];
       }
 
       if (assetType === "furniture") {
@@ -550,7 +557,8 @@ router.post(
 
       if (assetType === "floor") {
         asset.pricePerPiece = price;
-        asset.shareWithWalls = shareWithWalls;
+        asset.sharedOnWalls = sharedOnWalls;
+        asset.shareWithWalls = sharedOnWalls;
       } else {
         if (price !== undefined) {
           asset.price = price;

@@ -101,13 +101,23 @@ test("updates Share with Walls only when a floor asset explicitly supplies it", 
 
   const shared = buildAssetUpdate(
     asset,
-    { ...base, shareWithWalls: true },
+    { ...base, sharedOnWalls: true },
     fieldValue,
   );
+  assert.equal(shared.sharedOnWalls, true);
   assert.equal(shared.shareWithWalls, true);
 
   const unchanged = buildAssetUpdate(asset, base, fieldValue);
+  assert.equal(Object.hasOwn(unchanged, "sharedOnWalls"), false);
   assert.equal(Object.hasOwn(unchanged, "shareWithWalls"), false);
+
+  const legacyShared = buildAssetUpdate(
+    asset,
+    { ...base, shareWithWalls: true },
+    fieldValue,
+  );
+  assert.equal(legacyShared.sharedOnWalls, true);
+  assert.equal(legacyShared.shareWithWalls, true);
 
   assert.throws(
     () => buildAssetUpdate(
@@ -120,6 +130,24 @@ test("updates Share with Walls only when a floor asset explicitly supplies it", 
       fieldValue,
     ),
     /only available for floor assets/,
+  );
+});
+
+test("rejects conflicting shared-with-walls aliases", () => {
+  const base = {
+    asset_type: "floor",
+    name: "Tile",
+    category: "tiles",
+    asset_status: "available",
+    pricePerPiece: 18,
+    length: 0.6,
+    width: 0.3,
+    sharedOnWalls: true,
+    shareWithWalls: false,
+  };
+  assert.throws(
+    () => buildAssetUpdate({ asset_type: "floor" }, base, fieldValue),
+    /values must match/,
   );
 });
 

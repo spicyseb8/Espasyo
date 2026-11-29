@@ -22,6 +22,7 @@ export default function WallMeasurement({
     const normal = measurement?.normal ?? new Vector3(0, 0, 1);
 
     const length = measurement?.length ?? 0;
+    const area = measurement?.area;
     const height = measurement?.height ?? 0;
     const thickness = measurement?.thickness ?? 0;
 
@@ -30,7 +31,7 @@ export default function WallMeasurement({
 
     // Larger default label, scaled down proportionally for short walls.
     const WALL_LABEL_WIDTH = 1.4;
-    const WALL_LABEL_HEIGHT = 0.55;
+    const WALL_LABEL_HEIGHT = 0.7;
 
     const labelScale = Math.min(
         1,
@@ -43,6 +44,9 @@ export default function WallMeasurement({
 
     // Only update the texture when the displayed measurement changes.
     const label = measurement ? `${length.toFixed(2)} m` : "";
+    const areaLabel = typeof area === "number" && Number.isFinite(area)
+        ? `${area.toFixed(2)} m²`
+        : "";
 
     const texture = useMemo(() => {
         const canvas = document.createElement("canvas");
@@ -59,27 +63,90 @@ export default function WallMeasurement({
 
         ctx.clearRect(0, 0, size, 512);
 
+        const drawDimensionArrow = (direction: -1 | 1) => {
+            const path = () => {
+                ctx.beginPath();
+                if (direction === -1) {
+                    ctx.moveTo(78, 185);
+                    ctx.lineTo(286, 185);
+                    ctx.moveTo(78, 185);
+                    ctx.lineTo(110, 153);
+                    ctx.moveTo(78, 185);
+                    ctx.lineTo(110, 217);
+                } else {
+                    ctx.moveTo(738, 185);
+                    ctx.lineTo(946, 185);
+                    ctx.moveTo(946, 185);
+                    ctx.lineTo(914, 153);
+                    ctx.moveTo(946, 185);
+                    ctx.lineTo(914, 217);
+                }
+            };
+
+            path();
+            ctx.lineWidth = 22;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+            ctx.stroke();
+            path();
+            ctx.lineWidth = 10;
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.stroke();
+        };
+
+        drawDimensionArrow(-1);
+        drawDimensionArrow(1);
+
+        for (const x of [300, 724]) {
+            ctx.beginPath();
+            ctx.moveTo(x, 125);
+            ctx.lineTo(x, 245);
+            ctx.lineWidth = 20;
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(x, 125);
+            ctx.lineTo(x, 245);
+            ctx.lineWidth = 9;
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.stroke();
+        }
+
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.font = "900 170px Arial";
         ctx.lineJoin = "round";
         ctx.lineCap = "round";
 
+        let fontSize = 140;
+        ctx.font = `900 ${fontSize}px Arial`;
+        while (ctx.measureText(label).width > 390 && fontSize > 80) {
+            fontSize -= 8;
+            ctx.font = `900 ${fontSize}px Arial`;
+        }
+
         // Dark outline improves readability on light and dark materials.
-        ctx.lineWidth = 20;
+        ctx.lineWidth = 16;
         ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
-        ctx.strokeText(label, size / 2, 256);
+        ctx.strokeText(label, size / 2, 185);
 
         // Bright text stays readable against the wall finish.
         ctx.fillStyle = "#FFFFFF";
-        ctx.fillText(label, size / 2, 256);
+        ctx.fillText(label, size / 2, 185);
+
+        ctx.font = "900 78px Arial";
+        ctx.lineWidth = 12;
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+        ctx.strokeText(areaLabel, size / 2, 390);
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillText(areaLabel, size / 2, 390);
 
         const canvasTexture = new CanvasTexture(canvas);
         canvasTexture.colorSpace = SRGBColorSpace;
         canvasTexture.needsUpdate = true;
 
         return canvasTexture;
-    }, [label]);
+    }, [label, areaLabel]);
 
     // Release old GPU textures when the label changes or unmounts.
     useEffect(() => {

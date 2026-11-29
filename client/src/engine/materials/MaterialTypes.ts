@@ -18,7 +18,7 @@ export interface Material {
     // Wall paint price per liter.
     pricePerLiter?: number;
 
-    // Flooring price for one individual tile.
+    // Source asset price for one physical piece or tile.
     pricePerPiece?: number;
     priceConfigured?: boolean;
 

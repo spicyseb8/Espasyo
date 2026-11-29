@@ -49,7 +49,7 @@ function calculateMeasurementData(start: Corner, end: Corner): {
     return { length, center, direction, perpendicular };
 }
 
-export function buildWallMeasurementGroups(walls: Wall[], wallHeight = 3, wallThickness = 0.1): MeasurementGroup[] {
+export function buildWallMeasurementGroups(walls: Wall[], wallHeight = 2.6, wallThickness = 0.1): MeasurementGroup[] {
     const groups: MeasurementGroup[] = [];
     const processedWalls = new Set<string>();
     const cornerDegree = new Map<string, number>();
@@ -205,7 +205,7 @@ function getPolygonCenter(points: Vector3[]): Vector3 {
 
 export function buildMeasurementGroups(
     walls: Wall[],
-    wallHeight = 3,
+    wallHeight = 2.6,
     wallThickness = 0.1
 ): MeasurementGroup[] {
     return buildWallMeasurementGroups(walls, wallHeight, wallThickness);
