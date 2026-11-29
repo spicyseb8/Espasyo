@@ -663,17 +663,20 @@ function LoadProjectContent({
                         left: "50%",
                         transform: "translateX(-50%)",
                         zIndex: 99999,
-                        width: "max-content",
-                        maxWidth: "calc(100vw - 32px)",
-                        padding: "12px 18px",
+                        boxSizing: "border-box",
+                        width: "fit-content",
+                        maxWidth: "calc(100vw - 24px)",
+                        padding: "7px 12px",
                         border: "1px solid #f1c98c",
-                        borderRadius: 10,
+                        borderRadius: 8,
                         background: "#fff8e9",
                         color: "#7a4b00",
                         boxShadow: "0 4px 16px rgba(0,0,0,0.12)",
-                        fontSize: 13,
+                        fontSize: 11,
                         fontWeight: 600,
-                        textAlign: "center"
+                        lineHeight: 1.35,
+                        textAlign: "center",
+                        whiteSpace: "normal"
                     }}
                 >
                     Deadline passed — this project is now read-only.

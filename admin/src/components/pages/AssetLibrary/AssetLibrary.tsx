@@ -156,6 +156,12 @@ const getCategoryLabel = (value: string) =>
     ...FURNITURE_LEGACY_CATEGORIES,
   ].find(([option]) => option === value)?.[1] ?? value;
 
+async function getAssetsByType(type: AssetType): Promise<Asset[]> {
+  if (type === "furniture") return getFurnitureAssets();
+  if (type === "wall") return getWallAssets();
+  return getFloorAssets();
+}
+
 type FormErrors = Partial<
   Record<"name" | "price" | "length" | "width" | "pattern", string>
 >;
@@ -246,6 +252,8 @@ export default function AssetLibrary({
 
   const [assets, setAssets] = useState<Asset[]>([]);
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const canDeleteSelectedAsset =
+    selectedAsset?.asset_status === "not_available";
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -334,19 +342,7 @@ export default function AssetLibrary({
       setDetailPage(1);
 
       try {
-        let data: Asset[] = [];
-
-        if (type === "furniture") {
-          data = await getFurnitureAssets();
-        }
-
-        if (type === "wall") {
-          data = await getWallAssets();
-        }
-
-        if (type === "floor") {
-          data = await getFloorAssets();
-        }
+        const data = await getAssetsByType(type);
 
         setAssets(data);
 
@@ -800,7 +796,7 @@ export default function AssetLibrary({
   };
 
   const handleDelete = async () => {
-    if (!selectedAsset || !canManageAssets) return;
+    if (!selectedAsset || !canManageAssets || !canDeleteSelectedAsset) return;
 
     const assetToDelete = selectedAsset;
     setDeleteError(null);
@@ -839,6 +835,18 @@ export default function AssetLibrary({
           ? error.message
           : "Failed to delete asset."
       );
+
+      try {
+        const refreshedAssets = await getAssetsByType(type);
+        setAssets(refreshedAssets);
+        setSelectedAsset((current) =>
+          current
+            ? refreshedAssets.find((asset) => asset.id === current.id) ?? null
+            : null
+        );
+      } catch (refreshError) {
+        console.error("Failed to refresh asset data after delete rejection:", refreshError);
+      }
     } finally {
       setDeleting(false);
     }
@@ -1014,18 +1022,29 @@ export default function AssetLibrary({
                 </Button>
 
                 {canManageAssets && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
-                    onClick={() => {
-                      setDeleteError(null);
-                      setDeleteConfirmOpen(true);
-                    }}
+                  <span
+                    className="block w-full"
+                    title={
+                      canDeleteSelectedAsset
+                        ? undefined
+                        : "Mark this asset as unavailable before deleting."
+                    }
                   >
-                    <Trash2 />
-                    Delete asset
-                  </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="w-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      disabled={!canDeleteSelectedAsset}
+                      onClick={() => {
+                        if (!canDeleteSelectedAsset) return;
+                        setDeleteError(null);
+                        setDeleteConfirmOpen(true);
+                      }}
+                    >
+                      <Trash2 />
+                      Delete asset
+                    </Button>
+                  </span>
                 )}
               </div>
             </div>
@@ -1592,7 +1611,7 @@ export default function AssetLibrary({
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
-              disabled={deleting}
+              disabled={deleting || !canDeleteSelectedAsset}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               onClick={async (event) => {
                 event.preventDefault();

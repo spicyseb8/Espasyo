@@ -83,6 +83,20 @@
     font-weight: 600;
 }
 
+.project-panel-extension-button {
+    display: flex;
+    width: 100%;
+    min-height: 32px;
+    box-sizing: border-box;
+    align-items: center;
+    justify-content: center;
+    margin: 8px 0;
+    padding: 6px 10px;
+    line-height: 1.35;
+    text-align: center;
+    white-space: normal;
+}
+
 .project-panel-dropdown button:focus-visible {
     outline: none;
     box-shadow: var(--tb-ring, 0 0 0 2px rgba(27, 27, 27, 0.18));

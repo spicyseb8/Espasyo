@@ -10,6 +10,7 @@ import {
 } from "../firebase-admin.js";
 import { createFurniturePreviewRenderer } from "../assets/render-furniture-preview.js";
 import { buildAssetUpdate } from "./asset-update.js";
+import { deleteAssetRecord } from "./asset-deletion.js";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids } from "./notification-service.js";
 
@@ -706,17 +707,7 @@ router.delete(
     }
 
     try {
-      const assetRef = adminDb.collection("assets").doc(assetId);
-      const assetSnapshot = await assetRef.get();
-
-      if (!assetSnapshot.exists) {
-        return res.status(404).json({
-          success: false,
-          message: "Asset was not found.",
-        });
-      }
-
-      const asset = assetSnapshot.data();
+      const asset = await deleteAssetRecord(adminDb, assetId);
       const storageFields = [
         "storage_path",
         "model_path",
@@ -763,13 +754,18 @@ router.delete(
         });
       }
 
-      await assetRef.delete();
-
       return res.json({
         success: true,
         message: "Asset deleted successfully.",
       });
     } catch (error) {
+      if (error?.statusCode === 404 || error?.statusCode === 409) {
+        return res.status(error.statusCode).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
       console.error("Asset deletion failed:", error);
       return res.status(500).json({
         success: false,

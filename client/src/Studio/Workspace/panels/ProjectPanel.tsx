@@ -1404,25 +1404,27 @@ export default function ProjectPanel({ open }: Props) {
                         )}
                     </div>
 
-                    {!viewOnly && projectLocked && (
-                        <div
-                            role="alert"
-                            className="project-panel-notice project-panel-notice-warning"
-                        >
-                            {projectStatus === "submitted"
-                                ? "Awaiting administrative review. Editing is paused."
-                                : projectStatus === "approved"
-                                    ? "This project is approved and read-only."
-                                    : isManagedProject && !deadline
-                                        ? "Editing is paused until an administrator sets a deadline."
-                                        : "The project deadline has passed. Editing and saving are disabled."}
-                        </div>
-                    )}
+                    {!viewOnly &&
+                        projectLocked &&
+                        (projectStatus === "submitted" ||
+                            projectStatus === "approved" ||
+                            (isManagedProject && !deadline)) && (
+                            <div
+                                role="alert"
+                                className="project-panel-notice project-panel-notice-warning"
+                            >
+                                {projectStatus === "submitted"
+                                    ? "Awaiting administrative review. Editing is paused."
+                                    : projectStatus === "approved"
+                                        ? "This project is approved and read-only."
+                                        : "Editing is paused until an administrator sets a deadline."}
+                            </div>
+                        )}
                     {!viewOnly && deadlineExtensionPending && (
                         <button
                             type="button"
                             disabled
-                            className="mt-2 rounded-full border border-amber-700/30 px-3 py-1.5 text-xs font-medium text-amber-800 disabled:cursor-not-allowed disabled:opacity-70"
+                            className="project-panel-extension-button rounded-full border border-amber-700/30 text-xs font-medium text-amber-800 disabled:cursor-not-allowed disabled:opacity-70"
                             role="status"
                         >
                             Extension request sent. Waiting for admin.
@@ -1431,7 +1433,7 @@ export default function ProjectPanel({ open }: Props) {
                     {canRequestDeadlineExtension && !deadlineExtensionPending && (
                         <button
                             type="button"
-                            className="mt-2 rounded-full border border-amber-700/30 px-3 py-1.5 text-xs font-medium text-amber-900 transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="project-panel-extension-button rounded-full border border-amber-700/30 text-xs font-medium text-amber-900 transition hover:bg-amber-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             onClick={() => setShowDeadlineExtensionDialog(true)}
                         >
                             Request deadline extension
