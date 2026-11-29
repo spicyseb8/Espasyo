@@ -82,6 +82,10 @@ import ModelErrorBoundary
 
 import useEditor
     from "../context/editor/useEditor";
+import {
+    ProjectAssetResolutionContext,
+    type ClientProjectAssetResolution
+} from "../engine/ProjectAssetResolutionContext";
 
 const PAINT_CURSOR = `url("data:image/svg+xml,${encodeURIComponent([
     '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">',
@@ -112,6 +116,7 @@ interface SceneProps {
     walkthroughEnabled?: boolean;
 
     onSceneReady?: () => void;
+    assetResolution?: ClientProjectAssetResolution;
 }
 
 //==================================================
@@ -160,7 +165,8 @@ export default function Scene({
     walkthroughSpawnConfirmed,
     onSceneReady,
     viewOnly = false,
-    walkthroughEnabled = false
+    walkthroughEnabled = false,
+    assetResolution
 }: SceneProps) {
     const {
         state,
@@ -362,6 +368,15 @@ export default function Scene({
                 height: "100%"
             }}
         >
+            <ProjectAssetResolutionContext.Provider
+                value={assetResolution ?? {
+                    mode: "live",
+                    manifest: null,
+                    modelAssets: new Map(),
+                    floorMaterials: new Map(),
+                    wallMaterials: new Map()
+                }}
+            >
             <Canvas
                 onCreated={({ gl }) => {
                     canvasRef.current = gl.domElement;
@@ -488,6 +503,7 @@ export default function Scene({
                 />
                 </Suspense>
             </Canvas>
+            </ProjectAssetResolutionContext.Provider>
 
             {!viewOnly && roomApplyPopup && (
                 <button

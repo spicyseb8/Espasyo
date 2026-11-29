@@ -40,6 +40,8 @@ import {
 import useEditor
     from "../../context/editor/useEditor";
 import { disposeClonedMaterials } from "../disposeClonedMaterials";
+import UnavailableAssetPlaceholder from "../UnavailableAssetPlaceholder";
+import { resolveClientModelAsset } from "../../engine/ProjectAssetResolutionContext";
 
 
 //======================================================
@@ -606,15 +608,10 @@ export default function Door({
     // Existing local AssetLibrary remains as fallback.
     //==================================================
 
-    const asset:
-        Asset | undefined =
-
-        getCachedDoorAsset(
-            door.assetId
-        ) ??
-        findAsset(
-            door.assetId
-        );
+    const asset = resolveClientModelAsset(
+        door.assetId,
+        getCachedDoorAsset(door.assetId) ?? findAsset(door.assetId)
+    );
 
 
     //==================================================
@@ -644,42 +641,22 @@ export default function Door({
     // Firebase catalog may still be loading.
     //==================================================
 
-    if (
-        !asset
-    ) {
-
-        return null;
-    }
-
-
-    //==================================================
-    // NO VALID MODEL URL
-    //==================================================
-
-    if (
-        typeof asset.model !==
-        "string" ||
-
-        asset.model.trim() === ""
-    ) {
-
-        console.warn(
-
-            "Door asset has no valid model URL:",
-
-            {
-                doorId:
-                    door.id,
-
-                assetId:
-                    door.assetId,
-
-                asset
-            }
-
+    if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
+        console.warn("Door asset no longer available:", door.assetId);
+        return (
+            <UnavailableAssetPlaceholder
+                itemId={door.id}
+                position={{
+                    x: door.position.x,
+                    y: door.position.y + door.height / 2,
+                    z: door.position.z
+                }}
+                rotationY={door.rotationY}
+                width={door.width}
+                depth={door.depth}
+                height={door.height}
+            />
         );
-
-        return null;
     }
 
 

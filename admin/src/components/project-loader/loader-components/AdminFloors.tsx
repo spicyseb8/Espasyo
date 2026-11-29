@@ -30,6 +30,7 @@ import type {
 import AdminFloor
     from "./AdminFloor";
 import type { FloorPaintSeparatorMap } from "../../../../../shared/wallPaintSeparators";
+import { useAdminProjectAssetResolution } from "../ProjectAssetResolutionContext";
 
 
 interface AdminFloorsProps {
@@ -69,10 +70,20 @@ export default function AdminFloors({
     showAreaLabels = true
 }: AdminFloorsProps) {
 
+    const assetResolution = useAdminProjectAssetResolution();
     const [
         floorMaterials,
         setFloorMaterials
     ] = useState<Material[]>(() => getCachedFloorMaterials());
+    const visibleFloorMaterials = useMemo(() => {
+        const snapshotIds = assetResolution.mode === "live"
+            ? new Set<string>()
+            : new Set(assetResolution.manifest?.assets.map(asset => asset.assetId) ?? []);
+        return [
+            ...assetResolution.floorMaterials.values(),
+            ...floorMaterials.filter(material => !snapshotIds.has(material.id))
+        ];
+    }, [assetResolution, floorMaterials]);
 
 
     //==================================================
@@ -255,9 +266,7 @@ export default function AdminFloors({
                                 floorId
                             }
 
-                            materials={
-                                floorMaterials
-                            }
+                            materials={visibleFloorMaterials}
 
                             floorFinishes={
                                 floorFinishes

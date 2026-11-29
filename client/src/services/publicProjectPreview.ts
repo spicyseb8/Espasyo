@@ -1,15 +1,19 @@
 import type { SavedProjectData } from "../context/editor/ProjectTypes";
 import { projectApi } from "./projectApi";
+import type { SubmissionAssetLookup } from "../../../shared/submissionAssetManifest";
 
 export type PublicProjectSceneData = Omit<
     SavedProjectData,
     "projectId" | "ownerId" | "savedAt" | "blueprint"
->;
+> & {
+    submissionAssetManifest?: SubmissionAssetLookup;
+};
 
 export interface PublicProjectPreview {
     publicId: string;
     title: string;
     projectData: PublicProjectSceneData;
+    assetManifest: SubmissionAssetLookup | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -54,6 +58,17 @@ function isPublicProjectSceneData(value: unknown): value is PublicProjectSceneDa
     );
 }
 
+function isPublicAssetLookup(value: unknown): value is SubmissionAssetLookup {
+    if (!isRecord(value) || value.schemaVersion !== 1 || !Array.isArray(value.assets)) {
+        return false;
+    }
+    return value.assets.every(asset =>
+        isRecord(asset) &&
+        typeof asset.assetId === "string" &&
+        asset.assetId.trim() !== ""
+    );
+}
+
 export async function getPublicProjectPreview(
     publicId: string,
     signal?: AbortSignal
@@ -70,22 +85,27 @@ export async function getPublicProjectPreview(
         result.publicId !== publicId ||
         typeof result.title !== "string" ||
         !/^Design Inspiration #\d+$/.test(result.title) ||
-        !isPublicProjectSceneData(result.projectData)
+        !isPublicProjectSceneData(result.projectData) ||
+        (result.projectData.submissionAssetManifest !== undefined &&
+            !isPublicAssetLookup(result.projectData.submissionAssetManifest))
     ) {
         throw new Error("The public design response is invalid.");
     }
     return {
         publicId: result.publicId,
         title: result.title,
-        projectData: result.projectData
+        projectData: result.projectData,
+        assetManifest: result.projectData.submissionAssetManifest ?? null
     };
 }
 
 export function toEditorProjectData(
     preview: PublicProjectPreview
 ): SavedProjectData {
+    const sceneData = { ...preview.projectData };
+    delete sceneData.submissionAssetManifest;
     return {
-        ...preview.projectData,
+        ...sceneData,
         projectId: "public-preview",
         ownerId: "public-preview",
         projectName: preview.title,

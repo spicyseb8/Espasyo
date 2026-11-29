@@ -33,6 +33,7 @@ export interface ManagedInteriorReference {
     workflowType?: "legacy" | "admin-managed";
     interiorJsonPath?: string;
     interiorJsonUrl?: string;
+    snapshotKind?: "submitted" | "approved";
 }
 
 export interface ManagedInteriorSaveInput {
@@ -313,16 +314,22 @@ export function validateManagedInteriorPayload(
 export async function loadManagedInteriorData(
     reference: ManagedInteriorReference,
     fetcher: typeof fetch = fetch,
-    loadManagedFile?: (projectId: string) => Promise<ManagedInteriorPayload>
+    loadManagedFile?: (
+        projectId: string,
+        kind: "interior" | "submitted" | "approved"
+    ) => Promise<ManagedInteriorPayload>
 ): Promise<ManagedInteriorPayload | null> {
     if (reference.workflowType === "admin-managed") {
         try {
             const payload = loadManagedFile
-                ? await loadManagedFile(reference.projectId)
+                ? await loadManagedFile(
+                    reference.projectId,
+                    reference.snapshotKind ?? "interior"
+                )
                 : await (async () => {
                     const { projectApi } = await import("./projectApi.ts");
                     return projectApi<ManagedInteriorPayload>(
-                        `/projects/${encodeURIComponent(reference.projectId)}/files/interior`
+                        `/projects/${encodeURIComponent(reference.projectId)}/files/${reference.snapshotKind ?? "interior"}`
                     );
                 })();
             return validateManagedInteriorPayload(payload, reference);

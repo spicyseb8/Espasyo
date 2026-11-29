@@ -56,6 +56,10 @@ import {
   stripManagedFileUrlFields,
 } from "./managed-project-file-access.js";
 import {
+  findExistingSubmission,
+  withSubmissionAssetSnapshot,
+} from "./submission-asset-snapshot.js";
+import {
   createPublicGalleryResponse,
   createPublicGalleryItems,
   createPublicProjectSnapshot,
@@ -75,6 +79,7 @@ const PROJECT_ACTIVITY = "projectActivity";
 const PROJECT_VERSIONS = "projectVersions";
 const PROJECT_SUBMISSIONS = "projectSubmissions";
 const MAX_STRUCTURE_BYTES = 10 * 1024 * 1024;
+const SUBMISSION_ASSET_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function sendWorkflowNotification({ eventKey, eventType, category = "Projects", title, message, actor, projectId, recipients, clientAction }) {
   try {
@@ -1520,7 +1525,19 @@ async function getManagedProjectFile(req, res, isAdmin) {
     const projectId = normalizedString(req.params.projectId);
     const kind = normalizedString(req.params.kind);
     const ownerId = isAdmin ? "" : req.clientUser.uid;
-    if (!projectId || !["structure", "editable-structure", "interior", "version", "submitted", "approved", "submission"].includes(kind)) {
+    if (!projectId || ![
+      "structure",
+      "editable-structure",
+      "interior",
+      "version",
+      "submitted",
+      "approved",
+      "submission",
+      "submitted-structure",
+      "approved-structure",
+      "submitted-assets",
+      "approved-assets",
+    ].includes(kind)) {
       throw httpError(400, "A valid project file request is required.");
     }
     if (!isAdmin && !isClientAccessibleManagedProjectFileKind(kind)) {
@@ -1552,9 +1569,9 @@ async function getManagedProjectFile(req, res, isAdmin) {
         : "";
     const submissionId = kind === "submission"
       ? fileId
-      : kind === "submitted"
+      : kind === "submitted" || kind.startsWith("submitted-")
         ? normalizedString(project.submittedSubmissionId)
-        : kind === "approved"
+        : kind === "approved" || kind.startsWith("approved-")
           ? normalizedString(project.approvedSubmissionId)
           : "";
 
@@ -1605,12 +1622,23 @@ async function getManagedProjectFile(req, res, isAdmin) {
       throw httpError(409, "Saved managed project JSON does not match its project.");
     }
 
+    if (kind.endsWith("-assets")) {
+      payload = await attachSubmissionAssetDownloadUrls(
+        payload,
+        project,
+        projectId,
+        submissionId,
+      );
+    }
+
     res.set({
       "Cache-Control": "private, no-store, max-age=0",
       "Pragma": "no-cache",
       "X-Content-Type-Options": "nosniff",
     });
-    return res.type("application/json").send(JSON.stringify(stripManagedFileUrlFields(payload)));
+    return res.type("application/json").send(JSON.stringify(
+      kind.endsWith("-assets") ? payload : stripManagedFileUrlFields(payload),
+    ));
   } catch (error) {
     if (
       String(error?.code) === "404" ||
@@ -1620,6 +1648,52 @@ async function getManagedProjectFile(req, res, isAdmin) {
     }
     return sendFailure(res, error, "Unable to download managed project file.");
   }
+}
+
+async function attachSubmissionAssetDownloadUrls(manifest, project, projectId, submissionId) {
+  if (
+    manifest.schemaVersion !== 1 ||
+    manifest.projectId !== projectId ||
+    manifest.ownerId !== project.ownerId ||
+    manifest.submissionId !== submissionId ||
+    !Array.isArray(manifest.assets)
+  ) {
+    throw httpError(409, "Submission asset manifest does not match its project.");
+  }
+
+  const assetsRoot =
+    `projects/${project.ownerId}/${projectId}/submissions/${submissionId}/assets/`;
+  const signedUrls = new Map();
+  for (const asset of manifest.assets) {
+    if (!isRecord(asset) || typeof asset.assetId !== "string") {
+      throw httpError(409, "Submission asset manifest contains an invalid asset.");
+    }
+    if (!isRecord(asset.snapshotStoragePaths)) continue;
+    for (const [field, storagePath] of Object.entries(asset.snapshotStoragePaths)) {
+      if (
+        typeof storagePath !== "string" ||
+        !storagePath.startsWith(assetsRoot) ||
+        storagePath.includes("\\") ||
+        storagePath.split("/").includes("..")
+      ) {
+        throw httpError(409, `Submission asset ${asset.assetId} has an invalid snapshot path.`);
+      }
+      if (!signedUrls.has(storagePath)) {
+        const [url] = await adminStorage.file(storagePath).getSignedUrl({
+          action: "read",
+          expires: Date.now() + SUBMISSION_ASSET_URL_TTL_MS,
+        });
+        signedUrls.set(storagePath, url);
+      }
+      const urlField = field.endsWith("_path")
+        ? field.slice(0, -"_path".length) + "_url"
+        : field;
+      if (urlField.endsWith("_url")) {
+        asset[urlField] = signedUrls.get(storagePath);
+      }
+    }
+  }
+  return manifest;
 }
 
 async function getClientManagedProjectFile(req, res) {
@@ -1861,17 +1935,26 @@ async function getPublicProjectPreview(req, res) {
     };
     const structurePath = resolveManagedProjectFilePath({
       ...fileContext,
-      kind: "structure",
+      kind: "approved-structure",
     });
     const approvedPath = resolveManagedProjectFilePath({
       ...fileContext,
       kind: "approved",
     });
-    if (!structurePath || !approvedPath) return publicProjectNotFound(res);
+    const assetManifestPath = resolveManagedProjectFilePath({
+      ...fileContext,
+      kind: "approved-assets",
+    });
+    if (!structurePath || !approvedPath) {
+      return publicProjectNotFound(res);
+    }
 
-    const [structure, interior] = await Promise.all([
+    const [structure, interior, assetManifest] = await Promise.all([
       loadPublicProjectSnapshot(structurePath),
       loadPublicProjectSnapshot(approvedPath),
+      assetManifestPath
+        ? loadPublicProjectSnapshot(assetManifestPath)
+        : Promise.resolve(null),
     ]);
     if (
       !structure ||
@@ -1880,10 +1963,15 @@ async function getPublicProjectPreview(req, res) {
       structure.ownerId !== project.ownerId ||
       structure.workflowType !== "admin-managed" ||
       structure.structuralStatus !== "published" ||
-      structure.structuralRevision !== project.publishedStructuralRevision ||
-      structure.publishedStructuralRevision !== project.publishedStructuralRevision ||
+      structure.structuralRevision !== submissionRecord.structureRevision ||
+      structure.publishedStructuralRevision !== submissionRecord.structureRevision ||
       interior.projectId !== eligible.projectId ||
-      interior.ownerId !== project.ownerId
+      interior.ownerId !== project.ownerId ||
+      (assetManifest && (
+        assetManifest.projectId !== eligible.projectId ||
+        assetManifest.ownerId !== project.ownerId ||
+        assetManifest.submissionId !== project.approvedSubmissionId
+      ))
     ) {
       return publicProjectNotFound(res);
     }
@@ -1899,12 +1987,25 @@ async function getPublicProjectPreview(req, res) {
     }
 
     const title = `Design Inspiration #${publicNumber}`;
+    const signedAssetManifest = assetManifest
+      ? await attachSubmissionAssetDownloadUrls(
+        assetManifest,
+        project,
+        eligible.projectId,
+        project.approvedSubmissionId,
+      )
+      : null;
 
     return res.json({
       success: true,
       publicId,
       title,
-      projectData: createPublicProjectSnapshot(structure, interior, title),
+      projectData: createPublicProjectSnapshot(
+        structure,
+        interior,
+        title,
+        signedAssetManifest,
+      ),
     });
   } catch (error) {
     return sendFailure(res, error, "Unable to load public design.");
@@ -2045,12 +2146,21 @@ async function acknowledgeSubmissionAgreement(req, res) {
   }
 }
 
+async function notifyProjectSubmitted(projectId, ownerId, project, submissionId) {
+  const clientActor = await getClientActor(ownerId);
+  await notifyProjectAdmins({
+    eventKey: `project-submitted:${projectId}:${submissionId}`,
+    eventType: "project-submitted",
+    title: "Project submitted for review",
+  }, projectId, clientActor, `${clientActor.name} submitted ${project.projectName || projectId} for review.`);
+}
+
 async function submitClientProject(req, res) {
   const projectId = normalizedString(req.params.projectId);
   const ownerId = req.clientUser.uid;
   const reference = adminDb.collection(PROJECTS).doc(projectId);
-  const submissionId = randomUUID();
-  const submissionReference = adminDb.collection(PROJECT_SUBMISSIONS).doc(submissionId);
+  let initial;
+  let submissionId;
   let uploadedPath;
   try {
     if (!projectId) throw httpError(400, "Project ID is required.");
@@ -2067,8 +2177,25 @@ async function submitClientProject(req, res) {
       getAssignmentForPlan(adminDb, projectId, ownerId),
     ]);
     if (!initialSnapshot.exists) throw httpError(404, "Project does not exist.");
-    const initial = initialSnapshot.data();
+    initial = initialSnapshot.data();
     assertAssignedClient(initial, assignmentSnapshot, projectId, ownerId);
+    const existingSubmission = await findExistingSubmission(
+      adminDb,
+      projectId,
+      ownerId,
+      initial,
+      initial.currentDesignVersionId ?? null,
+    );
+    if (existingSubmission) {
+      await notifyProjectSubmitted(
+        projectId,
+        ownerId,
+        initial,
+        existingSubmission.submissionId,
+      );
+      return res.json({ success: true, ...existingSubmission });
+    }
+
     const initialLockReason = getClientEditLockReason(initial, getPhilippineDateTimeKey());
     if (initialLockReason) throw httpError(409, initialLockReason);
     if (
@@ -2099,78 +2226,124 @@ async function submitClientProject(req, res) {
     ) {
       throw httpError(409, "The saved design does not match this project and client.");
     }
+    const structurePath = resolveManagedProjectFilePath({
+      project: {
+        ...initial,
+        projectId: normalizedString(initial.projectId) || projectId,
+      },
+      projectId,
+      ownerId,
+      kind: "structure",
+    });
+    if (!structurePath) {
+      throw httpError(409, "The published project structure is unavailable for asset snapshotting.");
+    }
+    const structureData = await loadJson(structurePath);
+    if (
+      !isRecord(structureData) ||
+      structureData.projectId !== projectId ||
+      structureData.ownerId !== ownerId
+    ) {
+      throw httpError(409, "The published project structure does not match this project and client.");
+    }
+    const structureRevision = initial.publishedStructuralRevision;
+    if (
+      !Number.isSafeInteger(structureRevision) ||
+      structureData.structuralRevision !== structureRevision ||
+      structureData.publishedStructuralRevision !== structureRevision
+    ) {
+      throw httpError(409, "The published project structure does not match its current revision.");
+    }
+
     const versionId = initial.currentDesignVersionId ?? `legacy-${randomUUID()}`;
     const versionNumber = Number.isSafeInteger(initial.currentDesignVersionNumber)
       ? initial.currentDesignVersionNumber
       : 0;
+    submissionId = randomUUID();
+    const submissionReference = adminDb.collection(PROJECT_SUBMISSIONS).doc(submissionId);
     uploadedPath = `projects/${ownerId}/${projectId}/submissions/${submissionId}.json`;
     await uploadJson(uploadedPath, sourceContents.toString("utf8"));
 
-    await adminDb.runTransaction(async transaction => {
-      const [projectSnapshot, currentAssignment] = await Promise.all([
-        transaction.get(reference),
-        getAssignmentForPlan(adminDb, projectId, ownerId, { transaction }),
-      ]);
-      if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
-      const current = projectSnapshot.data();
-      assertAssignedClient(current, currentAssignment, projectId, ownerId);
-      const currentStatus = getProjectStatus(current);
-      const currentLockReason = getClientEditLockReason(current, getPhilippineDateTimeKey());
-      if (currentLockReason) throw httpError(409, currentLockReason);
-      if (
-        getInteriorStoragePath(current, ownerId, projectId) !== sourcePath ||
-        (current.currentDesignVersionId ?? null) !== (initial.currentDesignVersionId ?? null) ||
-        !isCurrentProjectAcknowledgement(
-          current.submissionAgreement,
+    const result = await withSubmissionAssetSnapshot({
+      db: adminDb,
+      storage: adminStorage,
+      ownerId,
+      projectId,
+      submissionId,
+      interiorData: submittedData,
+      structureData,
+    }, async assetManifestPath => {
+      await adminDb.runTransaction(async transaction => {
+        const [projectSnapshot, currentAssignment] = await Promise.all([
+          transaction.get(reference),
+          getAssignmentForPlan(adminDb, projectId, ownerId, { transaction }),
+        ]);
+        if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
+        const current = projectSnapshot.data();
+        assertAssignedClient(current, currentAssignment, projectId, ownerId);
+        const currentStatus = getProjectStatus(current);
+        const currentLockReason = getClientEditLockReason(current, getPhilippineDateTimeKey());
+        if (currentLockReason) throw httpError(409, currentLockReason);
+        if (
+          getInteriorStoragePath(current, ownerId, projectId) !== sourcePath ||
+          (current.currentDesignVersionId ?? null) !== (initial.currentDesignVersionId ?? null) ||
+          current.publishedStructuralRevision !== structureRevision ||
+          current.jsonPath !== structurePath ||
+          !isCurrentProjectAcknowledgement(
+            current.submissionAgreement,
+            projectId,
+            ownerId,
+            "project-submission",
+            SUBMISSION_AGREEMENT_VERSION,
+          ) ||
+          !hasCurrentProjectAccessAcknowledgement(current, ownerId)
+        ) {
+          throw httpError(409, "The project changed during submission. Reload and try again.");
+        }
+        transaction.create(submissionReference, {
           projectId,
           ownerId,
-          "project-submission",
-          SUBMISSION_AGREEMENT_VERSION,
-        ) ||
-        !hasCurrentProjectAccessAcknowledgement(current, ownerId)
-      ) {
-        throw httpError(409, "The project changed during submission. Reload and try again.");
-      }
-      transaction.create(submissionReference, {
-        projectId,
-        ownerId,
-        ...getPublicConsentFields(publicConsent, publicConsentAt),
-        submissionId,
-        versionId,
-        versionNumber,
-        snapshotType: "submission",
-        snapshotPath: uploadedPath,
-        submittedBy: ownerId,
-        submittedAt: FieldValue.serverTimestamp(),
-        agreementVersion: SUBMISSION_AGREEMENT_VERSION,
-      });
-      transaction.set(reference, {
-        ...getPublicConsentFields(publicConsent, publicConsentAt),
-        projectStatus: "submitted",
-        submittedVersionId: versionId,
-        submittedVersionNumber: versionNumber,
-        submittedSubmissionId: submissionId,
-        submittedSnapshotPath: uploadedPath,
-        submittedSnapshotUrl: FieldValue.delete(),
-        submittedAt: FieldValue.serverTimestamp(),
-        submittedBy: ownerId,
-        updatedAt: FieldValue.serverTimestamp(),
-      }, { merge: true });
-      recordProjectActivity(
-        transaction,
-        projectId,
-        { uid: ownerId, role: "client" },
-        currentStatus === "revision-requested" ? "project-resubmitted" : "project-submitted",
-        {
-          targetUserUid: ownerId,
+          ...getPublicConsentFields(publicConsent, publicConsentAt),
+          submissionId,
           versionId,
-          newValue: { submissionId, versionNumber },
-        },
-      );
+          versionNumber,
+          snapshotType: "submission",
+          snapshotPath: uploadedPath,
+          structurePath,
+          structureRevision,
+          assetManifestPath,
+          submittedBy: ownerId,
+          submittedAt: FieldValue.serverTimestamp(),
+          agreementVersion: SUBMISSION_AGREEMENT_VERSION,
+        });
+        transaction.set(reference, {
+          ...getPublicConsentFields(publicConsent, publicConsentAt),
+          projectStatus: "submitted",
+          submittedVersionId: versionId,
+          submittedVersionNumber: versionNumber,
+          submittedSubmissionId: submissionId,
+          submittedSnapshotPath: uploadedPath,
+          submittedSnapshotUrl: FieldValue.delete(),
+          submittedAt: FieldValue.serverTimestamp(),
+          submittedBy: ownerId,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        recordProjectActivity(
+          transaction,
+          projectId,
+          { uid: ownerId, role: "client" },
+          currentStatus === "revision-requested" ? "project-resubmitted" : "project-submitted",
+          {
+            targetUserUid: ownerId,
+            versionId,
+            newValue: { submissionId, versionNumber },
+          },
+        );
+      });
+      return { success: true, submissionId, versionId, versionNumber };
     });
-    const clientActor = await getClientActor(ownerId);
-    await notifyProjectAdmins({ eventKey: `project-submitted:${projectId}:${submissionId}`, eventType: "project-submitted", title: "Project submitted for review" }, projectId, clientActor, `${clientActor.name} submitted ${initial.projectName || projectId} for review.`);
-    return res.json({ success: true, submissionId, versionId, versionNumber });
+    await notifyProjectSubmitted(projectId, ownerId, initial, submissionId);
+    return res.json(result);
   } catch (error) {
     if (uploadedPath) {
       try {
@@ -2178,6 +2351,34 @@ async function submitClientProject(req, res) {
       } catch (cleanupError) {
         console.error("Project submission failed and its new snapshot could not be removed:", cleanupError);
         return res.status(500).json({ success: false, message: "Submission failed; temporary snapshot cleanup could not be confirmed." });
+      }
+    }
+    if (initial) {
+      try {
+        const currentSnapshot = await reference.get();
+        const currentProject = currentSnapshot.exists ? currentSnapshot.data() : {};
+        const existingSubmission = await findExistingSubmission(
+          adminDb,
+          projectId,
+          ownerId,
+          currentProject,
+          initial.currentDesignVersionId ?? null,
+        );
+        if (existingSubmission) {
+          await notifyProjectSubmitted(
+            projectId,
+            ownerId,
+            currentSnapshot.exists ? currentProject : initial,
+            existingSubmission.submissionId,
+          );
+          return res.json({ success: true, ...existingSubmission });
+        }
+      } catch (retryError) {
+        console.error("Unable to verify an idempotent project submission retry:", retryError);
+        return res.status(500).json({
+          success: false,
+          message: "Unable to verify whether the project submission completed.",
+        });
       }
     }
     return sendFailure(res, error, "Unable to submit project.");

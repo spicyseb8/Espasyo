@@ -22,6 +22,12 @@ export interface NormalizedWindowModel {
 
 }
 
+export interface WindowModelDimensions {
+    width: number;
+    height: number;
+    depth: number;
+}
+
 
 /**
  * Normalizes a window GLB so that the
@@ -33,7 +39,8 @@ export interface NormalizedWindowModel {
  */
 export function normalizeWindowModel(
     source: Group,
-    asset: Asset
+    asset: Asset,
+    targetDimensions?: WindowModelDimensions
 ): NormalizedWindowModel {
 
     // --------------------------------------------------------
@@ -117,6 +124,28 @@ export function normalizeWindowModel(
     normalizedBox.getSize(
         normalizedSize
     );
+
+    if (
+        targetDimensions &&
+        normalizedSize.x > 0 &&
+        normalizedSize.y > 0 &&
+        normalizedSize.z > 0 &&
+        Number.isFinite(targetDimensions.width) &&
+        targetDimensions.width > 0 &&
+        Number.isFinite(targetDimensions.height) &&
+        targetDimensions.height > 0 &&
+        Number.isFinite(targetDimensions.depth) &&
+        targetDimensions.depth > 0
+    ) {
+        model.scale.multiply(new Vector3(
+            targetDimensions.width / normalizedSize.x,
+            targetDimensions.height / normalizedSize.y,
+            targetDimensions.depth / normalizedSize.z
+        ));
+        model.updateMatrixWorld(true);
+        normalizedBox.setFromObject(model);
+        normalizedBox.getSize(normalizedSize);
+    }
 
 
     // --------------------------------------------------------

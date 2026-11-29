@@ -48,6 +48,8 @@ import {
 } from "three";
 import { disposeClonedMaterials } from "../disposeClonedMaterials";
 import ModelErrorBoundary from "../ModelErrorBoundary";
+import UnavailableAssetPlaceholder from "../UnavailableAssetPlaceholder";
+import { resolveClientModelAsset } from "../../engine/ProjectAssetResolutionContext";
 
 
 //======================================================
@@ -71,6 +73,9 @@ interface FurnitureItemProps {
     modelOffset:
         Furniture["modelOffset"];
 
+    width: number;
+    depth: number;
+    height: number;
 }
 
 
@@ -88,7 +93,10 @@ function FurnitureItem({
 
     rotationY,
 
-    modelOffset
+    modelOffset,
+    width,
+    depth,
+    height
 
 }: FurnitureItemProps) {
 
@@ -127,16 +135,10 @@ function FurnitureItem({
     // Firebase asset
     //--------------------------------------------------
 
-    const asset:
-        Asset | undefined =
-
-        getCachedFurnitureAsset(
-            assetId
-        ) ??
-
-        findAsset(
-            assetId
-        );
+    const asset = resolveClientModelAsset(
+        assetId,
+        getCachedFurnitureAsset(assetId) ?? findAsset(assetId)
+    );
 
 
     //--------------------------------------------------
@@ -157,46 +159,18 @@ function FurnitureItem({
     // Asset unavailable
     //--------------------------------------------------
 
-    if (
-        !asset
-    ) {
-
-        return null;
-
-    }
-
-
-    //--------------------------------------------------
-    // Model URL unavailable
-    //--------------------------------------------------
-
-    if (
-        typeof asset.model !==
-        "string" ||
-
-        asset.model.trim() === ""
-    ) {
-
-        console.warn(
-
-            "Furniture asset has no valid model URL:",
-
-            {
-
-                furnitureId:
-                    id,
-
-                assetId:
-                    assetId,
-
-                asset
-
-            }
-
+    if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
+        console.warn("Furniture asset no longer available:", assetId);
+        return (
+            <UnavailableAssetPlaceholder
+                itemId={id}
+                position={position}
+                rotationY={rotationY}
+                width={width}
+                depth={depth}
+                height={height}
+            />
         );
-
-        return null;
-
     }
 
 
@@ -1218,6 +1192,9 @@ function FurnitureScene() {
                                 position={furniture.position}
                                 rotationY={furniture.rotationY}
                                 modelOffset={furniture.modelOffset}
+                                width={furniture.width}
+                                depth={furniture.depth}
+                                height={furniture.height}
                             />
                         </ModelErrorBoundary>
 

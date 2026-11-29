@@ -428,13 +428,92 @@ export function isSafePublicThumbnailPath(path, ownerId, projectId) {
     path === `projects/${ownerId}/${projectId}.jpg`;
 }
 
-export function createPublicProjectSnapshot(structure, interior, title) {
+const PUBLIC_SUBMISSION_ASSET_FIELDS = [
+  "assetId",
+  "name",
+  "asset_type",
+  "category",
+  "price",
+  "pricePerPiece",
+  "length",
+  "width",
+  "floorMaterialMode",
+  "floorPattern",
+  "shareWithWalls",
+  "color",
+  "roughness",
+  "metalness",
+  "model_path",
+  "model_url",
+  "thumbnail_path",
+  "thumbnail_url",
+  "diffuse_path",
+  "diffuse_url",
+  "base_color_path",
+  "base_color_url",
+  "normal_path",
+  "normal_url",
+  "normal_map_path",
+  "normal_map_url",
+  "rough_path",
+  "rough_url",
+  "roughness_path",
+  "roughness_url",
+  "roughness_map_path",
+  "roughness_map_url",
+  "ao_path",
+  "ao_url",
+  "ao_map_path",
+  "ao_map_url",
+  "ambient_occlusion_path",
+  "ambient_occlusion_url",
+  "ambient_occlusion_map_path",
+  "ambient_occlusion_map_url",
+  "rotation_offset_y",
+  "scale",
+  "depth_offset",
+  "placement_surface",
+  "placement_surfaces",
+  "snap_target",
+  "snap_targets",
+  "snapshotStoragePaths",
+];
+
+function sanitizePublicSubmissionAssetManifest(value) {
+  if (
+    !isRecord(value) ||
+    value.schemaVersion !== 1 ||
+    typeof value.projectId !== "string" ||
+    typeof value.ownerId !== "string" ||
+    typeof value.submissionId !== "string" ||
+    !Array.isArray(value.assets)
+  ) {
+    return undefined;
+  }
+  const assets = value.assets
+    .filter(asset => isRecord(asset) && typeof asset.assetId === "string")
+    .map(asset => Object.fromEntries(
+      PUBLIC_SUBMISSION_ASSET_FIELDS
+        .filter(field => Object.hasOwn(asset, field))
+        .map(field => [field, asset[field]]),
+    ));
+  return {
+    schemaVersion: 1,
+    assets,
+  };
+}
+
+export function createPublicProjectSnapshot(structure, interior, title, assetManifest) {
   const merged = mergeApprovedInterior(structure, interior);
   const projectData = sanitizeScene(merged, title);
   if (Array.isArray(merged.floors)) {
     projectData.floors = merged.floors
       .map((floor, index) => sanitizeFloor(floor, index, title))
       .filter(Boolean);
+  }
+  const sanitizedManifest = sanitizePublicSubmissionAssetManifest(assetManifest);
+  if (sanitizedManifest) {
+    projectData.submissionAssetManifest = sanitizedManifest;
   }
   return projectData;
 }

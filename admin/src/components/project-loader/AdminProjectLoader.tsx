@@ -12,6 +12,7 @@ import type { AdminProject } from "@/services/assets/projectService";
 import { filterUnavailableProjectAssets } from "@/services/assets/filterUnavailableProjectAssets";
 import { preloadAdminProjectAssets } from "@/services/assets/projectAssetPreloader";
 import { loadAdminManagedProjectForReview } from "@/services/assets/managedInteriorReview";
+import type { AdminProjectAssetResolution } from "./ProjectAssetResolutionContext";
 
 import type { SavedProjectData } from "./ProjectTypes";
 import AdminProjectViewer from "./AdminProjectViewer";
@@ -22,6 +23,7 @@ interface LoadedProject {
     metadata: AdminProject;
     data: SavedProjectData;
     unavailableAssetIds: string[];
+    resolution: AdminProjectAssetResolution;
 }
 
 export default function AdminProjectLoader() {
@@ -78,7 +80,12 @@ export default function AdminProjectLoader() {
                     snapshotType === "submitted" || snapshotType === "approved"
                         ? snapshotType
                         : metadata.workflowType === "admin-managed"
-                            ? "latest-saved"
+                            ? metadata.projectStatus === "submitted" ||
+                                metadata.projectStatus === "revision-requested"
+                                ? "submitted"
+                                : metadata.projectStatus === "approved"
+                                    ? "approved"
+                                    : "latest-saved"
                             : undefined;
                 const reviewMetadata = reviewSnapshotType
                     ? { ...metadata, reviewSnapshotType }
@@ -110,7 +117,10 @@ export default function AdminProjectLoader() {
                 if (cancelled || controller.signal.aborted) return;
 
                 const projectData = metadata.workflowType === "admin-managed"
-                    ? data as SavedProjectData
+                    ? {
+                        ...(data as SavedProjectData),
+                        projectStatus: metadata.projectStatus
+                    }
                     : await filterUnavailableProjectAssets(data as SavedProjectData);
 
                 if (cancelled || controller.signal.aborted) return;
@@ -118,7 +128,8 @@ export default function AdminProjectLoader() {
                 //==================================================
                 // PRELOAD THIS PROJECT'S ASSETS
                 //==================================================
-                const unavailableAssetIds = await preloadAdminProjectAssets(projectData);
+                const { unavailableAssetIds, resolution } =
+                    await preloadAdminProjectAssets(projectData);
 
                 if (cancelled || controller.signal.aborted) return;
 
@@ -134,7 +145,8 @@ export default function AdminProjectLoader() {
                 setLoadedProject({
                     metadata: reviewMetadata,
                     data: projectData,
-                    unavailableAssetIds
+                    unavailableAssetIds,
+                    resolution
                 });
 
                 setLoading(false);
@@ -211,6 +223,7 @@ export default function AdminProjectLoader() {
             metadata={loadedProject.metadata}
             projectData={loadedProject.data}
             unavailableAssetIds={loadedProject.unavailableAssetIds}
+            assetResolution={loadedProject.resolution}
         />
     );
 }

@@ -45,6 +45,13 @@ function isLocalAsset(assetId: string): boolean {
 export async function filterUnavailableProjectAssets(
   projectData: SavedProjectData
 ): Promise<SavedProjectData> {
+  if (
+    projectData.projectStatus === "submitted" ||
+    projectData.projectStatus === "approved"
+  ) {
+    return projectData;
+  }
+
   const snapshot = await getDocs(collection(db, "assets"));
   const assetsById = new Map<string, AssetRecord>();
 

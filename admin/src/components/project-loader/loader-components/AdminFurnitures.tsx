@@ -9,6 +9,8 @@ import type {
 
 import AdminFurniture
     from "./AdminFurniture";
+import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
+import { resolveAdminModelAsset } from "../ProjectAssetResolutionContext";
 
 
 //==================================================
@@ -42,7 +44,7 @@ export default function AdminFurnitures({
                 furniture.map(
                     item => {
 
-                        const asset =
+                        const catalogAsset =
                             assets.find(
                                 assetItem =>
                                     assetItem.id ===
@@ -51,20 +53,23 @@ export default function AdminFurnitures({
                             getCachedFurnitureAsset(
                                 item.assetId
                             );
+                        const asset = resolveAdminModelAsset(item.assetId, catalogAsset);
 
 
-                        if (
-                            !asset
-                        ) {
-
-                            console.warn(
-                                "Admin furniture asset not found:",
-                                item.assetId
-                            );
+                        if (!asset || typeof asset.model !== "string" || !asset.model.trim()) {
+                            console.warn("Admin furniture asset no longer available:", item.assetId);
                             onAssetError(item.assetId);
-
-                            return null;
-
+                            return (
+                                <AdminUnavailableAssetPlaceholder
+                                    key={item.id}
+                                    itemId={item.id}
+                                    position={item.position}
+                                    rotationY={item.rotationY}
+                                    width={item.width}
+                                    depth={item.depth}
+                                    height={item.height}
+                                />
+                            );
                         }
 
 

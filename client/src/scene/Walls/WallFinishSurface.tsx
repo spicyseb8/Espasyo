@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Html } from "@react-three/drei";
 import { ExtrudeGeometry, MeshStandardMaterial, RepeatWrapping, Shape, Texture, Vector3 } from "three";
 import type { WallPiece } from "../../engine/walls/WallPiece";
 import type { Material } from "../../engine/materials/MaterialTypes";
@@ -18,6 +19,7 @@ import {
     isFloorPattern
 } from "../../../../shared/flooring/patterns";
 import type { WallFinishSide } from "../../engine/walls/WallFinishUtils";
+import { useProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
 
 interface Props {
     piece: WallPiece;
@@ -28,7 +30,14 @@ const FINISH_THICKNESS = 0.004;
 const FINISH_GAP = 0.002;
 
 export default function WallFinishSurface({ piece, finish }: Props) {
-    const [material, setMaterial] = useState<Material | null>(() => findCachedWallMaterial(finish.materialId) ?? null);
+    const assetResolution = useProjectAssetResolution();
+    const snapshotEntry = assetResolution.mode === "live"
+        ? undefined
+        : assetResolution.manifest?.assets.find(asset => asset.assetId === finish.materialId);
+    const snapshotMaterial = assetResolution.wallMaterials.get(finish.materialId) ?? null;
+    const [material, setMaterial] = useState<Material | null>(() =>
+        snapshotEntry ? snapshotMaterial : findCachedWallMaterial(finish.materialId) ?? null
+    );
     const [loadedTexture, setLoadedTexture] = useState<{
         url: string;
         texture: Texture;
@@ -36,6 +45,12 @@ export default function WallFinishSurface({ piece, finish }: Props) {
 
     useEffect(() => {
         let cancelled = false;
+        if (snapshotEntry) {
+            setMaterial(snapshotMaterial);
+            return () => {
+                cancelled = true;
+            };
+        }
         async function loadMaterial() {
             try {
                 const materials = await getWallMaterials();
@@ -55,7 +70,7 @@ export default function WallFinishSurface({ piece, finish }: Props) {
         return () => {
             cancelled = true;
         };
-    }, [finish.materialId]);
+    }, [finish.materialId, snapshotEntry, snapshotMaterial]);
 
     const activeMaterial = material?.id === finish.materialId
         ? material
@@ -247,7 +262,7 @@ export default function WallFinishSurface({ piece, finish }: Props) {
     const finishMaterial = useMemo(() => {
         return new MeshStandardMaterial({
             ...(texture ? { map: texture } : {}),
-            color: activeMaterial?.color ?? "#FFFFFF",
+            color: activeMaterial?.color ?? "#d7dce2",
             roughness: activeMaterial?.roughness ?? 0.92,
             metalness: activeMaterial?.metalness ?? 0,
             visible: !activeMaterial?.texture || Boolean(texture),
@@ -263,14 +278,54 @@ export default function WallFinishSurface({ piece, finish }: Props) {
         };
     }, [finishMaterial]);
 
-    if (!activeMaterial) {
-        return null;
-    }
-
     if (piece.kind === "arch" && archGeometry) {
         return (
+            <>
+                {!activeMaterial && (
+                    <Html center position={[position.x, position.y + piece.height / 2, position.z]}>
+                        <div style={{
+                            borderRadius: 4,
+                            background: "rgba(35, 40, 48, 0.86)",
+                            color: "white",
+                            font: "600 11px/1.3 sans-serif",
+                            padding: "5px 7px",
+                            whiteSpace: "nowrap"
+                        }}>
+                            Asset no longer available
+                        </div>
+                    </Html>
+                )}
+                <mesh
+                    geometry={archGeometry}
+                    position={position}
+                    rotation={[0, -piece.rotationY, 0]}
+                    userData={{ isWallFinish: true }}
+                    castShadow={false}
+                    receiveShadow
+                    raycast={() => {}}
+                    material={finishMaterial}
+                />
+            </>
+        );
+    }
+
+    return (
+        <>
+            {!activeMaterial && (
+                <Html center position={[position.x, position.y + piece.height / 2, position.z]}>
+                    <div style={{
+                        borderRadius: 4,
+                        background: "rgba(35, 40, 48, 0.86)",
+                        color: "white",
+                        font: "600 11px/1.3 sans-serif",
+                        padding: "5px 7px",
+                        whiteSpace: "nowrap"
+                    }}>
+                        Asset no longer available
+                    </div>
+                </Html>
+            )}
             <mesh
-                geometry={archGeometry}
                 position={position}
                 rotation={[0, -piece.rotationY, 0]}
                 userData={{ isWallFinish: true }}
@@ -278,21 +333,9 @@ export default function WallFinishSurface({ piece, finish }: Props) {
                 receiveShadow
                 raycast={() => {}}
                 material={finishMaterial}
-            />
-        );
-    }
-
-    return (
-        <mesh
-            position={position}
-            rotation={[0, -piece.rotationY, 0]}
-            userData={{ isWallFinish: true }}
-            castShadow={false}
-            receiveShadow
-            raycast={() => {}}
-            material={finishMaterial}
-        >
-            <boxGeometry args={[piece.width, piece.height, FINISH_THICKNESS]} />
-        </mesh>
+            >
+                <boxGeometry args={[piece.width, piece.height, FINISH_THICKNESS]} />
+            </mesh>
+        </>
     );
 }

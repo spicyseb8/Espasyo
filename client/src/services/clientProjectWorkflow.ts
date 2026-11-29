@@ -73,7 +73,8 @@ export async function requestDeadlineExtension(
 
 export async function getClientManagedProjectFile<T = Record<string, unknown>>(
     projectId: string,
-    kind: "structure" | "interior" | "version" | "submission" | "submitted" | "approved",
+    kind: "structure" | "interior" | "version" | "submission" | "submitted" | "approved" |
+        "submitted-structure" | "approved-structure" | "submitted-assets" | "approved-assets",
     fileId?: string,
     init: RequestInit = {}
 ): Promise<T> {

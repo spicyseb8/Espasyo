@@ -9,17 +9,20 @@ import type { AdminProject } from "@/services/assets/projectService";
 import type { SavedProjectData } from "./ProjectTypes";
 import AdminCostEstimator from "./engine/cost/AdminCostEstimator";
 import LoadingScreen from "@/components/LoadingScreen";
+import type { AdminProjectAssetResolution } from "./ProjectAssetResolutionContext";
 
 interface AdminProjectViewerProps {
     metadata: AdminProject;
     projectData: SavedProjectData;
     unavailableAssetIds?: string[];
+    assetResolution: AdminProjectAssetResolution;
 }
 
 export default function AdminProjectViewer({
     metadata,
     projectData,
-    unavailableAssetIds = []
+    unavailableAssetIds = [],
+    assetResolution
 }: AdminProjectViewerProps) {
     const navigate = useNavigate();
 
@@ -146,6 +149,7 @@ export default function AdminProjectViewer({
                 >
                     <AdminProjectScene
                         projectData={activeProjectData}
+                        assetResolution={assetResolution}
                         onReady={handleSceneReady}
                         onAssetError={assetId => setRuntimeAssetFailures(current =>
                             current.includes(assetId) ? current : [...current, assetId]

@@ -42,6 +42,7 @@ import type { WorkspacePanel } from "../Workspace/WorkspaceTabs";
 import useEditorGuide from "./InstructionModal/useEditorGuide";
 import useEditor from "../../context/editor/useEditor";
 import type { CostEstimate } from "../../engine/cost/CostTypes";
+import type { ClientProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
 
 type WorkspaceTabPanel = Exclude<WorkspacePanel, "project" | null>;
 
@@ -58,6 +59,7 @@ interface Props {
     viewOnlyTitle?: string;
     useSharedHeader?: boolean;
     savedEstimate?: CostEstimate | null;
+    assetResolution?: ClientProjectAssetResolution;
     guideUserId?: string;
     autoOpenGuide?: boolean;
 }
@@ -67,6 +69,7 @@ export default function Editor({
     viewOnlyTitle = "",
     useSharedHeader = false,
     savedEstimate,
+    assetResolution,
     guideUserId,
     autoOpenGuide = false,
 }: Props) {
@@ -251,6 +254,7 @@ export default function Editor({
                             }
                             viewOnly={viewOnly}
                             walkthroughEnabled={useSharedHeader}
+                            assetResolution={assetResolution}
                             onSceneReady={
                                 handleSceneReady
                             }

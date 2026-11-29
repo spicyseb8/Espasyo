@@ -9,6 +9,8 @@ import type {
 
 import AdminDoor
     from "./AdminDoor";
+import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
+import { resolveAdminModelAsset } from "../ProjectAssetResolutionContext";
 
 
 interface AdminDoorsProps {
@@ -41,18 +43,28 @@ export default function AdminDoors({
 
                         if (door.id === hiddenDoorId) return null;
 
-                        const asset = getCachedDoorWindowAsset(door.assetId);
+                        const asset = resolveAdminModelAsset(
+                            door.assetId,
+                            getCachedDoorWindowAsset(door.assetId)
+                        );
 
 
-                        if (!asset) {
-
-                            console.warn(
-                                "Admin door asset not found:",
-                                door.assetId
+                        if (!asset || typeof asset.model !== "string" || !asset.model.trim()) {
+                            console.warn("Admin door asset no longer available:", door.assetId);
+                            return (
+                                <AdminUnavailableAssetPlaceholder
+                                    key={door.id}
+                                    itemId={door.id}
+                                    position={{
+                                        ...door.position,
+                                        y: door.position.y + door.height / 2
+                                    }}
+                                    rotationY={door.rotationY}
+                                    width={door.width}
+                                    depth={door.depth}
+                                    height={door.height}
+                                />
                             );
-
-                            return null;
-
                         }
 
 

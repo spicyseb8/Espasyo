@@ -7,6 +7,10 @@ import type {
     FloorPaintSeparatorMap,
     WallPaintSeparatorMap
 } from "../../../../shared/wallPaintSeparators.ts";
+import type {
+    ProjectAssetResolutionMode,
+    SubmissionAssetManifest
+} from "../../../../shared/submissionAssetManifest.ts";
 
 export interface SavedVector3 {
 
@@ -248,6 +252,9 @@ export interface SavedProjectData {
     ownerId: string;
 
     workflowType?: "legacy" | "admin-managed";
+    projectStatus?: "available" | "ongoing" | "submitted" | "revision-requested" | "approved";
+    assetResolutionMode?: ProjectAssetResolutionMode;
+    submissionAssetManifest?: SubmissionAssetManifest;
     structuralOwner?: "admin";
     structuralStatus?: "draft" | "published";
     structuralRevision?: number;

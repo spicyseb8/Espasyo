@@ -161,7 +161,20 @@ test("public preview snapshot allowlists render data and strips private and inte
       }],
       floorFinishes: { "room-1": "floor-material" },
     }],
-  }, "Design Inspiration #1");
+  }, "Design Inspiration #1", {
+    schemaVersion: 1,
+    projectId,
+    ownerId: ownerUid,
+    submissionId: "submission-id",
+    assets: [{
+      assetId: "public-catalog-asset",
+      name: "Chair",
+      asset_type: "furniture",
+      model_path: "projects/owner/project/submissions/submission/assets/chair/model.glb",
+      model_url: "https://storage.example/signed-model",
+      privateEmail: "private@example.com",
+    }],
+  });
 
   assert.equal(preview.projectName, "Design Inspiration #1");
   assert.equal(preview.wallHeight, 3);
@@ -172,6 +185,14 @@ test("public preview snapshot allowlists render data and strips private and inte
   assert.equal(preview.furniture[0].clientEmail, undefined);
   assert.equal(preview.floors[0].name, "Floor 1");
   assert.equal(preview.floors[0].furniture[0].ownerId, undefined);
+  assert.equal(
+    preview.submissionAssetManifest.assets[0].model_url,
+    "https://storage.example/signed-model",
+  );
+  assert.equal(
+    Object.hasOwn(preview.submissionAssetManifest.assets[0], "privateEmail"),
+    false,
+  );
   for (const key of [
     "projectId",
     "ownerId",

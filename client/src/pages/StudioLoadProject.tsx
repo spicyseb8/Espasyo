@@ -45,6 +45,7 @@ import LoadingScreen
 import {
     preloadProjectAssets
 } from "../engine/AssetPreloader";
+import type { ClientProjectAssetResolution } from "../engine/ProjectAssetResolutionContext";
 
 import {
     loadManagedInteriorData,
@@ -70,6 +71,11 @@ import {
     recordClientProjectOpened,
     type ClientProjectWorkflow
 } from "../services/clientProjectWorkflow";
+import {
+    isSubmissionAssetManifest,
+    type SubmissionAssetManifest
+} from "../../../shared/submissionAssetManifest";
+import { ProjectApiError } from "../services/projectApi";
 
 //==================================================
 // DATE FORMAT
@@ -140,6 +146,8 @@ function LoadProjectContent({
     ] = useState(false);
     const [workflow, setWorkflow] = useState<ClientProjectWorkflow | null>(null);
     const [savedEstimate, setSavedEstimate] = useState<CostEstimate | null>(null);
+    const [assetResolution, setAssetResolution] =
+        useState<ClientProjectAssetResolution | undefined>();
     const [acknowledgingAccess, setAcknowledgingAccess] = useState(false);
     const [acknowledgementError, setAcknowledgementError] = useState("");
     const [viewProjectRequested, setViewProjectRequested] = useState(false);
@@ -219,6 +227,7 @@ function LoadProjectContent({
             try {
                 setLoading(true);
                 setError("");
+                setAssetResolution(undefined);
 
                 setDeadline(null);
                 setDeadlinePassed(false);
@@ -256,11 +265,17 @@ function LoadProjectContent({
                 }
 
                 let currentWorkflow: ClientProjectWorkflow | null = null;
+                let snapshotKind: "submitted" | "approved" | null = null;
                 if (projectMetadata.workflowType === "admin-managed") {
                     currentWorkflow = await getClientProjectWorkflow(projectId);
                     if (cancelled) return;
                     setWorkflow(currentWorkflow);
                     onViewOnlyChange(isProjectStatusViewOnly(currentWorkflow.projectStatus));
+                    snapshotKind = currentWorkflow.projectStatus === "submitted"
+                        ? "submitted"
+                        : currentWorkflow.projectStatus === "approved"
+                            ? "approved"
+                            : null;
                 } else {
                     setWorkflow(null);
                     onViewOnlyChange(false);
@@ -317,7 +332,9 @@ function LoadProjectContent({
                 if (projectMetadata.workflowType === "admin-managed") {
                     projectData = await getClientManagedProjectFile(
                         projectId,
-                        "structure",
+                        snapshotKind
+                            ? `${snapshotKind}-structure`
+                            : "structure",
                         undefined,
                         { signal: controller.signal }
                     );
@@ -343,8 +360,11 @@ function LoadProjectContent({
                         projectData.ownerId !== user.uid ||
                         projectData.workflowType !== "admin-managed" ||
                         projectData.structuralStatus !== "published" ||
-                        projectData.publishedStructuralRevision !== projectMetadata.publishedStructuralRevision ||
-                        projectData.structuralRevision !== projectMetadata.publishedStructuralRevision ||
+                        (snapshotKind
+                            ? !Number.isSafeInteger(projectData.publishedStructuralRevision) ||
+                                projectData.publishedStructuralRevision !== projectData.structuralRevision
+                            : projectData.publishedStructuralRevision !== projectMetadata.publishedStructuralRevision ||
+                                projectData.structuralRevision !== projectMetadata.publishedStructuralRevision) ||
                         !Array.isArray(projectData.walls) ||
                         !Array.isArray(projectData.corners) ||
                         !Array.isArray(projectData.doors) ||
@@ -358,6 +378,7 @@ function LoadProjectContent({
                 }
 
                 let savedEstimatePayload: unknown = null;
+                let submissionAssetManifest: SubmissionAssetManifest | null = null;
                 if (
                     projectMetadata.workflowType === "admin-managed" &&
                     projectData.workflowType === "admin-managed"
@@ -365,13 +386,35 @@ function LoadProjectContent({
                     const interiorData = await loadManagedInteriorData({
                         projectId,
                         ownerId: user.uid,
-                        workflowType: "admin-managed"
+                        workflowType: "admin-managed",
+                        snapshotKind: snapshotKind ?? undefined
                     });
                     savedEstimatePayload = interiorData?.costEstimate;
                     Object.assign(projectData, mergeManagedInteriorData(
                         projectData,
                         interiorData
                     ));
+                    if (snapshotKind) {
+                        try {
+                            const manifest = await getClientManagedProjectFile<unknown>(
+                                projectId,
+                                `${snapshotKind}-assets`,
+                                undefined,
+                                { signal: controller.signal }
+                            );
+                            if (!isSubmissionAssetManifest(manifest, projectId, user.uid)) {
+                                throw new Error("The submission asset manifest is invalid.");
+                            }
+                            submissionAssetManifest = manifest;
+                        } catch (manifestError) {
+                            if (
+                                !(manifestError instanceof ProjectApiError) ||
+                                manifestError.status !== 404
+                            ) {
+                                throw manifestError;
+                            }
+                        }
+                    }
                 } else if (
                     typeof projectMetadata.interiorJsonUrl === "string" ||
                     typeof projectMetadata.interiorJsonPath === "string"
@@ -408,13 +451,18 @@ function LoadProjectContent({
                 // PRELOAD ONLY THIS PROJECT'S ASSETS
                 //==================================================
 
-                await preloadProjectAssets(
-                    savedProjectData
+                const resolvedAssets = await preloadProjectAssets(
+                    savedProjectData,
+                    {
+                        mode: snapshotKind ?? "live",
+                        manifest: submissionAssetManifest
+                    }
                 );
 
                 if (cancelled) {
                     return;
                 }
+                setAssetResolution(resolvedAssets);
 
                 try {
                     await recordClientProjectOpened(projectId);
@@ -650,6 +698,7 @@ function LoadProjectContent({
                 viewOnlyTitle={workflow?.projectName ?? ""}
                 useSharedHeader
                 savedEstimate={savedEstimate}
+                assetResolution={assetResolution}
                 guideUserId={auth.currentUser?.uid}
                 autoOpenGuide={Boolean(workflow?.accessAcknowledged)}
             />

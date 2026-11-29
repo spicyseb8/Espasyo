@@ -9,7 +9,10 @@ const vite = await createServer({
     optimizeDeps: { noDiscovery: true }
 });
 
-const { createAdminCostEstimate } = await vite.ssrLoadModule(
+const {
+    createAdminCostEstimate,
+    createSnapshotAwareCostLookups
+} = await vite.ssrLoadModule(
     "/src/components/project-loader/engine/cost/AdminCostCalculation.ts"
 );
 
@@ -153,6 +156,67 @@ test("admin assigns legacy root-level interior data to the first floor only", ()
     assert.deepEqual(
         estimate.floors.map(floor => floor.subtotal),
         [1000, 0]
+    );
+    assert.equal(estimate.total, 1000);
+});
+
+test("admin costs use submitted asset prices before catalog fallback", () => {
+    const projectData = {
+        projectId: "project-1",
+        ownerId: "client-1",
+        furniture: [placement("chair-1")],
+        doors: [],
+        windows: [],
+        floorFinishes: {},
+        wallFinishes: {},
+        assetResolutionMode: "approved",
+        submissionAssetManifest: {
+            schemaVersion: 1,
+            projectId: "project-1",
+            ownerId: "client-1",
+            submissionId: "submission-1",
+            assets: [{
+                assetId: "chair",
+                name: "Snapshot chair",
+                asset_type: "furniture",
+                category: "chairs",
+                price: 2500
+            }]
+        }
+    };
+    const catalogLookups = {
+        findFurnitureAsset: id => ({ id, name: "Catalog chair", price: 1000 })
+    };
+    const lookups = createSnapshotAwareCostLookups(projectData, catalogLookups);
+    const estimate = createAdminCostEstimate(projectData, lookups);
+
+    assert.equal(estimate.total, 2500);
+    assert.equal(estimate.items[0].name, "Snapshot chair");
+});
+
+test("admin costs fall back to the catalog only when the manifest lacks the asset", () => {
+    const projectData = {
+        projectId: "project-1",
+        ownerId: "client-1",
+        furniture: [placement("chair-1")],
+        doors: [],
+        windows: [],
+        floorFinishes: {},
+        wallFinishes: {},
+        assetResolutionMode: "approved",
+        submissionAssetManifest: {
+            schemaVersion: 1,
+            projectId: "project-1",
+            ownerId: "client-1",
+            submissionId: "submission-1",
+            assets: []
+        }
+    };
+    const estimate = createAdminCostEstimate(
+        projectData,
+        createSnapshotAwareCostLookups(projectData, {
+            findFurnitureAsset: id => ({ id, name: "Catalog chair", price: 1000 })
+        })
     );
     assert.equal(estimate.total, 1000);
 });

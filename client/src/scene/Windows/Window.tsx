@@ -45,6 +45,8 @@ import {
 
 import useEditor
     from "../../context/editor/useEditor";
+import UnavailableAssetPlaceholder from "../UnavailableAssetPlaceholder";
+import { resolveClientModelAsset } from "../../engine/ProjectAssetResolutionContext";
 
 
 //======================================================
@@ -877,15 +879,10 @@ export default function Window({
     // ASSET
     //==================================================
 
-    const asset:
-        Asset | undefined =
-
-        getCachedWindowAsset(
-            window.assetId
-        ) ??
-        findAsset(
-            window.assetId
-        );
+    const asset = resolveClientModelAsset(
+        window.assetId,
+        getCachedWindowAsset(window.assetId) ?? findAsset(window.assetId)
+    );
 
 
     //==================================================
@@ -912,42 +909,18 @@ export default function Window({
     // NO ASSET YET
     //==================================================
 
-    if (
-        !asset
-    ) {
-
-        return null;
-    }
-
-
-    //==================================================
-    // NO VALID MODEL URL
-    //==================================================
-
-    if (
-        typeof asset.model !==
-        "string" ||
-
-        asset.model.trim() === ""
-    ) {
-
-        console.warn(
-
-            "Window asset has no valid model URL:",
-
-            {
-                windowId:
-                    window.id,
-
-                assetId:
-                    window.assetId,
-
-                asset
-            }
-
+    if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
+        console.warn("Window asset no longer available:", window.assetId);
+        return (
+            <UnavailableAssetPlaceholder
+                itemId={window.id}
+                position={window.position}
+                rotationY={window.rotationY}
+                width={window.width}
+                depth={window.depth}
+                height={window.height}
+            />
         );
-
-        return null;
     }
 
 
@@ -1034,7 +1007,12 @@ function WindowModel({
                 const result =
                     normalizeWindowModel(
                         scene,
-                        asset
+                        asset,
+                        {
+                            width: window.width,
+                            height: window.height,
+                            depth: window.depth
+                        }
                     );
 
 
@@ -1094,7 +1072,10 @@ function WindowModel({
 
             [
                 scene,
-                asset
+                asset,
+                window.width,
+                window.height,
+                window.depth
             ]
 
         );
@@ -1219,7 +1200,7 @@ function WindowModel({
         window.rotationY +
         (
             asset.rotationOffsetY ??
-            0
+            Math.PI / 2
         );
 
 

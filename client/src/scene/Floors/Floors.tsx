@@ -19,6 +19,7 @@ import useEditor
 
 import Floor
     from "./Floor";
+import { useProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
 import type { PaintApplyTarget } from "../PaintApplyTarget";
 
 import {
@@ -39,6 +40,7 @@ export default function Floors({
     const {
         state
     } = useEditor();
+    const assetResolution = useProjectAssetResolution();
 
 
     //==================================================
@@ -51,6 +53,15 @@ export default function Floors({
     ] = useState<Material[]>(
         []
     );
+    const visibleFloorMaterials = useMemo(() => {
+        const snapshotIds = assetResolution.mode === "live"
+            ? new Set<string>()
+            : new Set(assetResolution.manifest?.assets.map(asset => asset.assetId) ?? []);
+        return [
+            ...assetResolution.floorMaterials.values(),
+            ...floorMaterials.filter(material => !snapshotIds.has(material.id))
+        ];
+    }, [assetResolution, floorMaterials]);
 
 
     //==================================================
@@ -272,7 +283,7 @@ export default function Floors({
                             }
 
                             materials={
-                                floorMaterials
+                                visibleFloorMaterials
                             }
 
                             onPaintApplied={onPaintApplied}

@@ -18,6 +18,7 @@ import {
 } from "three";
 
 import {
+    Html,
     Line
 } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
@@ -727,8 +728,22 @@ export default function Floor({
             metalness: 0
         };
 
+    const selectedMaterialUnavailable =
+        Boolean(selectedMaterialId) && !selectedMaterial;
+    const unavailableFinishMaterial: Material = {
+        id: selectedMaterialId ?? "unavailable-finish",
+        name: "Asset no longer available",
+        category: "flooring",
+        pricePerSquareMeter: 0,
+        color: "#d7dce2",
+        roughness: 0.9,
+        metalness: 0
+    };
     const displayMaterial =
-        selectedMaterial ?? defaultFloorMaterial;
+        selectedMaterial ??
+        (selectedMaterialUnavailable
+            ? unavailableFinishMaterial
+            : defaultFloorMaterial);
 
     const textureUrl = displayMaterial?.texture;
 
@@ -1102,6 +1117,28 @@ export default function Floor({
                         side={DoubleSide}
                     />
                 </mesh>
+            )}
+            {selectedMaterialUnavailable && labelAnchor && (
+                <Html
+                    center
+                    position={[
+                        labelAnchor.point.x,
+                        floorY + 0.025,
+                        labelAnchor.point.z
+                    ]}
+                    style={{ pointerEvents: "none" }}
+                >
+                    <div style={{
+                        borderRadius: 4,
+                        background: "rgba(35, 40, 48, 0.86)",
+                        color: "white",
+                        font: "600 11px/1.3 sans-serif",
+                        padding: "5px 7px",
+                        whiteSpace: "nowrap"
+                    }}>
+                        Asset no longer available
+                    </div>
+                </Html>
             )}
             {paintHovered && state.activeFloorMaterialId && (
                 <mesh

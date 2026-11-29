@@ -10,6 +10,7 @@ import {
     prepareAdminDoorModel
 } from "./AdminElementModelUtils";
 import { disposeClonedMaterials } from "@/lib/disposeClonedMaterials";
+import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
 
 interface AdminDoorProps {
     door: SavedDoor;
@@ -166,7 +167,19 @@ export default function AdminDoor({
             door.assetId
         );
 
-        return null;
+        return (
+            <AdminUnavailableAssetPlaceholder
+                itemId={door.id}
+                position={{
+                    ...door.position,
+                    y: door.position.y + door.height / 2
+                }}
+                rotationY={door.rotationY}
+                width={door.width}
+                depth={door.depth}
+                height={door.height}
+            />
+        );
     }
 
     return (

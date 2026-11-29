@@ -143,7 +143,16 @@ function ModalBody({
             let projectData: unknown;
             if (isAdminManaged) {
                 const latest = await getAdminProject(project.projectId);
-                projectData = await loadAdminManagedProjectForReview(latest);
+                const reviewSnapshotType = latest.projectStatus === "approved"
+                    ? "approved"
+                    : latest.projectStatus === "submitted" ||
+                        latest.projectStatus === "revision-requested"
+                        ? "submitted"
+                        : "latest-saved";
+                projectData = await loadAdminManagedProjectForReview({
+                    ...latest,
+                    reviewSnapshotType
+                });
             } else {
                 if (!project.jsonUrl?.trim()) {
                     throw new Error("This project does not have a valid JSON download URL.");

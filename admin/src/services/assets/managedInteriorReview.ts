@@ -3,6 +3,10 @@ import {
     type FloorPaintSeparatorMap,
     type WallPaintSeparatorMap
 } from "../../../../shared/wallPaintSeparators.ts";
+import {
+    isSubmissionAssetManifest,
+    type SubmissionAssetManifest
+} from "../../../../shared/submissionAssetManifest.ts";
 
 export interface AdminManagedInteriorPayload {
     projectId?: string;
@@ -33,6 +37,7 @@ export interface AdminManagedProjectMetadata {
     hasInterior?: boolean;
     submittedSubmissionId?: string;
     approvedSubmissionId?: string;
+    projectStatus?: "available" | "ongoing" | "submitted" | "revision-requested" | "approved";
     reviewSnapshotType?: "latest-saved" | "submitted" | "approved";
 }
 
@@ -48,6 +53,9 @@ export interface AdminReviewProjectData extends Record<string, unknown> {
     doors: unknown[];
     windows: unknown[];
     openings: unknown[];
+    submissionAssetManifest?: SubmissionAssetManifest;
+    assetResolutionMode?: "live" | "submitted" | "approved";
+    projectStatus?: AdminManagedProjectMetadata["projectStatus"];
 }
 
 export function mergeManagedInteriorData<T extends Record<string, unknown>>(
@@ -123,7 +131,11 @@ export function mergeManagedInteriorData<T extends Record<string, unknown>>(
 
 export async function loadAdminManagedProjectForReview(
     metadata: AdminManagedProjectMetadata,
-    loadFile?: (kind: "structure" | "interior" | "submitted" | "approved") => Promise<unknown>
+    loadFile?: (
+        kind: "structure" | "interior" | "submitted" | "approved" |
+            "submitted-structure" | "approved-structure" |
+            "submitted-assets" | "approved-assets"
+    ) => Promise<unknown>
 ): Promise<AdminReviewProjectData> {
     if (
         metadata.workflowType !== "admin-managed" ||
@@ -140,7 +152,18 @@ export async function loadAdminManagedProjectForReview(
             `/admin/projects/${encodeURIComponent(metadata.projectId)}/files/${kind}`
         );
     });
-    const structure: unknown = await fetchProjectFile("structure");
+    const snapshotType = metadata.reviewSnapshotType ??
+        (metadata.projectStatus === "submitted" || metadata.projectStatus === "revision-requested"
+            ? "submitted"
+            : metadata.projectStatus === "approved"
+                ? "approved"
+                : "latest-saved");
+    const isSubmissionSnapshot =
+        snapshotType === "submitted" || snapshotType === "approved";
+    const structureKind = isSubmissionSnapshot
+        ? `${snapshotType}-structure` as "submitted-structure" | "approved-structure"
+        : "structure";
+    const structure: unknown = await fetchProjectFile(structureKind);
     if (!isRecord(structure)) {
         throw new Error("Published project JSON is invalid.");
     }
@@ -149,8 +172,11 @@ export async function loadAdminManagedProjectForReview(
         structure.ownerId !== metadata.ownerId ||
         structure.workflowType !== "admin-managed" ||
         structure.structuralStatus !== "published" ||
-        structure.structuralRevision !== metadata.publishedStructuralRevision ||
-        structure.publishedStructuralRevision !== metadata.publishedStructuralRevision
+        !Number.isSafeInteger(structure.structuralRevision) ||
+        structure.structuralRevision !== structure.publishedStructuralRevision ||
+        (!isSubmissionSnapshot &&
+            (structure.structuralRevision !== metadata.publishedStructuralRevision ||
+                structure.publishedStructuralRevision !== metadata.publishedStructuralRevision))
     ) {
         throw new Error("The published structure does not match this project's owner, ID, or revision.");
     }
@@ -189,7 +215,6 @@ export async function loadAdminManagedProjectForReview(
         }
     }
 
-    const snapshotType = metadata.reviewSnapshotType;
     if (snapshotType === "submitted" && !metadata.submittedSubmissionId) {
         throw new Error("The submitted project snapshot is unavailable.");
     }
@@ -203,16 +228,52 @@ export async function loadAdminManagedProjectForReview(
             : "interior",
         fetchProjectFile
     );
-    return mergeManagedInteriorData(
+    const merged = mergeManagedInteriorData(
         structure as AdminReviewProjectData,
         interiorPayload
     );
+    if (!isSubmissionSnapshot) {
+        return {
+            ...merged,
+            assetResolutionMode: "live",
+            projectStatus: metadata.projectStatus
+        };
+    }
+
+    let manifestValue: unknown;
+    try {
+        manifestValue = await fetchProjectFile(`${snapshotType}-assets`);
+    } catch (error) {
+        const isMissingManifest = error instanceof Error && (
+            error.message.includes("does not exist") ||
+            (isRecord(error) && error.status === 404)
+        );
+        if (!isMissingManifest) throw error;
+        return {
+            ...merged,
+            assetResolutionMode: snapshotType,
+            projectStatus: metadata.projectStatus
+        };
+    }
+    if (!isSubmissionAssetManifest(manifestValue, metadata.projectId, metadata.ownerId)) {
+        throw new Error("The submission asset manifest is invalid.");
+    }
+    return {
+        ...merged,
+        submissionAssetManifest: manifestValue,
+        assetResolutionMode: snapshotType,
+        projectStatus: metadata.projectStatus
+    };
 }
 
 async function loadInteriorPayload(
     metadata: AdminManagedProjectMetadata,
     kind: "interior" | "submitted" | "approved",
-    loadFile: (kind: "structure" | "interior" | "submitted" | "approved") => Promise<unknown>
+    loadFile: (
+        kind: "structure" | "interior" | "submitted" | "approved" |
+            "submitted-structure" | "approved-structure" |
+            "submitted-assets" | "approved-assets"
+    ) => Promise<unknown>
 ): Promise<AdminManagedInteriorPayload | null> {
     if (kind === "interior" && !metadata.hasInterior) {
         return null;

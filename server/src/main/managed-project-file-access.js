@@ -26,6 +26,10 @@ export function isClientAccessibleManagedProjectFileKind(kind) {
     "submitted",
     "approved",
     "submission",
+    "submitted-structure",
+    "approved-structure",
+    "submitted-assets",
+    "approved-assets",
   ].includes(kind);
 }
 
@@ -81,6 +85,30 @@ function isValidSubmissionRecord(record, projectId, ownerId, submissionId) {
     record.snapshotType === "submission";
 }
 
+function getSubmissionSnapshotPath(record, ownerId, projectId, submissionId, kind) {
+  if (kind.endsWith("-assets")) {
+    const expectedPath =
+      `projects/${ownerId}/${projectId}/submissions/${submissionId}.assets.json`;
+    return record.assetManifestPath === expectedPath ? expectedPath : null;
+  }
+
+  const structurePath =
+    typeof record.structurePath === "string" ? record.structurePath : "";
+  const structureRevision = record.structureRevision;
+  if (
+    !Number.isSafeInteger(structureRevision) ||
+    structureRevision < 1 ||
+    !isPublishedStructurePath(structurePath, ownerId, projectId)
+  ) {
+    return null;
+  }
+  const revisionPathMatch = structurePath.match(/\/published-r([1-9]\d*)-[0-9a-f-]+\.json$/i);
+  if (revisionPathMatch && Number(revisionPathMatch[1]) !== structureRevision) {
+    return null;
+  }
+  return structurePath;
+}
+
 export function resolveManagedProjectFilePath({
   project,
   projectId,
@@ -117,6 +145,36 @@ export function resolveManagedProjectFilePath({
   if (kind === "version" && isUuid(fileId) &&
     isValidVersionRecord(versionRecord, projectId, ownerId, fileId)) {
     return `projects/${ownerId}/${projectId}/versions/${fileId}.json`;
+  }
+
+  if ([
+    "submitted-structure",
+    "approved-structure",
+    "submitted-assets",
+    "approved-assets",
+  ].includes(kind)) {
+    const approved = kind.startsWith("approved-");
+    const submissionId = approved
+      ? project.approvedSubmissionId
+      : project.submittedSubmissionId;
+    const allowedStatuses = approved
+      ? ["approved"]
+      : ["submitted", "revision-requested", "approved"];
+    if (
+      typeof submissionId !== "string" ||
+      !isUuid(submissionId) ||
+      !allowedStatuses.includes(project.projectStatus) ||
+      !isValidSubmissionRecord(submissionRecord, projectId, ownerId, submissionId)
+    ) {
+      return null;
+    }
+    return getSubmissionSnapshotPath(
+      submissionRecord,
+      ownerId,
+      projectId,
+      submissionId,
+      kind,
+    );
   }
 
   let submissionId;

@@ -37,6 +37,9 @@ const submissionRecord = {
   ownerId,
   submissionId,
   snapshotType: "submission",
+  structurePath: `projects/${ownerId}/${projectId}/published-r2-a1b2c3.json`,
+  structureRevision: 2,
+  assetManifestPath: `projects/${ownerId}/${projectId}/submissions/${submissionId}.assets.json`,
 };
 
 test("resolves only the project's published and editable structures", () => {
@@ -132,6 +135,50 @@ test("submission snapshots require matching records and valid lifecycle state", 
       submissionRecord: { ...submissionRecord, projectId: "other-project" },
     }),
     null,
+  );
+});
+
+test("resolves the structure and manifest belonging to the selected submission", () => {
+  const context = { project, projectId, ownerId, submissionRecord };
+  assert.equal(
+    resolveManagedProjectFilePath({ ...context, kind: "submitted-structure" }),
+    submissionRecord.structurePath,
+  );
+  assert.equal(
+    resolveManagedProjectFilePath({ ...context, kind: "submitted-assets" }),
+    submissionRecord.assetManifestPath,
+  );
+  assert.equal(
+    resolveManagedProjectFilePath({
+      ...context,
+      kind: "approved-structure",
+      project: { ...project, projectStatus: "approved" },
+    }),
+    submissionRecord.structurePath,
+  );
+  assert.equal(
+    resolveManagedProjectFilePath({
+      ...context,
+      kind: "approved-assets",
+      project: { ...project, projectStatus: "approved" },
+    }),
+    submissionRecord.assetManifestPath,
+  );
+  assert.equal(
+    resolveManagedProjectFilePath({
+      ...context,
+      kind: "approved-assets",
+      submissionRecord: {
+        ...submissionRecord,
+        assetManifestPath: `projects/${ownerId}/${projectId}/other.json`,
+      },
+      project: { ...project, projectStatus: "approved" },
+    }),
+    null,
+  );
+  assert.equal(
+    isClientAccessibleManagedProjectFileKind("submitted-assets"),
+    true,
   );
 });
 

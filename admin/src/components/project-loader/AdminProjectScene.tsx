@@ -14,6 +14,10 @@ import {
     AdminProceduralStaircase,
     AdminStaircaseLandingMarker
 } from "../project-editor/AdminProceduralStaircase";
+import {
+    AdminProjectAssetResolutionContext,
+    type AdminProjectAssetResolution
+} from "./ProjectAssetResolutionContext";
 
 import type { Corner } from "./engine/walls/Corner";
 import type { Wall } from "./engine/walls/WallTypes";
@@ -36,12 +40,14 @@ interface AdminProjectSceneProps {
     projectData: SavedProjectData;
     onAssetError: (assetId: string) => void;
     onReady: () => void;
+    assetResolution: AdminProjectAssetResolution;
 }
 
 export default function AdminProjectScene({
     projectData,
     onAssetError,
-    onReady
+    onReady,
+    assetResolution
 }: AdminProjectSceneProps) {
     const corners: Corner[] =
         projectData.corners.map(convertCorner);
@@ -59,6 +65,7 @@ export default function AdminProjectScene({
         projectData.openings.map(convertOpening);
 
     return (
+        <AdminProjectAssetResolutionContext.Provider value={assetResolution}>
         <Canvas
             shadows="percentage"
             camera={{
@@ -127,6 +134,7 @@ export default function AdminProjectScene({
                 <SceneReadySignal onReady={onReady} />
             </Suspense>
         </Canvas>
+        </AdminProjectAssetResolutionContext.Provider>
     );
 }
 

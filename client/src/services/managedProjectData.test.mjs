@@ -555,3 +555,24 @@ test("legacy structure remains editable and managed structure does not", () => {
     assert.equal(canMutateManagedStructure("legacy"), true);
     assert.equal(canMutateManagedStructure("admin-managed"), false);
 });
+
+test("managed interior loading selects the approved submission artifact when requested", async () => {
+    let requestedKind;
+    const payload = await loadManagedInteriorData({
+        projectId: "PRJ-00126",
+        ownerId: "client-uid",
+        workflowType: "admin-managed",
+        snapshotKind: "approved"
+    }, fetch, async (projectId, kind) => {
+        assert.equal(projectId, "PRJ-00126");
+        requestedKind = kind;
+        return {
+            projectId,
+            ownerId: "client-uid",
+            furniture: []
+        };
+    });
+
+    assert.equal(requestedKind, "approved");
+    assert.equal(payload.projectId, "PRJ-00126");
+});

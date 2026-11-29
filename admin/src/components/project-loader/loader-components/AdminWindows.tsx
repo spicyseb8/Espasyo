@@ -8,6 +8,8 @@ import type {
 
 import AdminWindow
     from "./AdminWindow";
+import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
+import { resolveAdminModelAsset } from "../ProjectAssetResolutionContext";
 
 
 interface AdminWindowsProps {
@@ -41,18 +43,25 @@ export default function AdminWindows({
 
                         if (window.id === hiddenWindowId) return null;
 
-                        const asset = getCachedDoorWindowAsset(window.assetId);
+                        const asset = resolveAdminModelAsset(
+                            window.assetId,
+                            getCachedDoorWindowAsset(window.assetId)
+                        );
 
 
-                        if (!asset) {
-
-                            console.warn(
-                                "Admin window asset not found:",
-                                window.assetId
+                        if (!asset || typeof asset.model !== "string" || !asset.model.trim()) {
+                            console.warn("Admin window asset no longer available:", window.assetId);
+                            return (
+                                <AdminUnavailableAssetPlaceholder
+                                    key={window.id}
+                                    itemId={window.id}
+                                    position={window.position}
+                                    rotationY={window.rotationY}
+                                    width={window.width}
+                                    depth={window.depth}
+                                    height={window.height}
+                                />
                             );
-
-                            return null;
-
                         }
 
 

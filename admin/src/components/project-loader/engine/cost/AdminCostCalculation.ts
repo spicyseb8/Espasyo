@@ -22,6 +22,9 @@ import {
     getWallMaterials
 } from "@/services/assets/wallsload";
 import { getDoorWindowAssets } from "@/services/assets/FirebaseDoorWindowLibrary";
+import {
+    resolveProjectAsset
+} from "../../../../../../shared/submissionAssetManifest";
 
 function toCostFloor(
     projectData: SavedProjectData,
@@ -123,7 +126,10 @@ export async function calculateAdminCostEstimate(
         findWallMaterial: findCachedWallMaterial
     };
 
-    return createAdminCostEstimate(projectData, lookups);
+    return createAdminCostEstimate(
+        projectData,
+        createSnapshotAwareCostLookups(projectData, lookups)
+    );
 }
 
 export function createAdminCostEstimate(
@@ -135,4 +141,108 @@ export function createAdminCostEstimate(
         : [toCostFloor(projectData, 0)];
 
     return calculateCostEstimateForFloors(floors, lookups);
+}
+
+export function createSnapshotAwareCostLookups(
+    projectData: SavedProjectData,
+    catalogLookups: CostAssetLookups
+): CostAssetLookups {
+    const manifest = projectData.submissionAssetManifest ?? null;
+    const mode = projectData.assetResolutionMode ?? "live";
+    const entries = new Map(
+        (manifest?.assets ?? []).map(asset => [asset.assetId, asset])
+    );
+    const resolve = <T,>(
+        assetId: string,
+        catalogAsset: T | null | undefined
+    ) => resolveProjectAsset(assetId, mode, manifest, catalogAsset);
+
+    return {
+        findFurnitureAsset: assetId => {
+            const result = resolve(assetId, catalogLookups.findFurnitureAsset?.(assetId));
+            if (result.source === "snapshot") {
+                const entry = entries.get(assetId)!;
+                const category = String(entry.category ?? "").trim().toLowerCase();
+                const furnitureCategory =
+                    category === "appliances" || category === "decorations"
+                        ? category
+                        : undefined;
+                return {
+                    id: assetId,
+                    name: typeof entry.name === "string" ? entry.name : assetId,
+                    price: typeof entry.price === "number" ? entry.price : undefined,
+                    ...(furnitureCategory ? { furnitureCategory } : {})
+                };
+            }
+            return result.source === "catalog" ? result.asset : undefined;
+        },
+        findDoorAsset: assetId => {
+            const result = resolve(assetId, catalogLookups.findDoorAsset?.(assetId));
+            return result.source === "snapshot"
+                ? {
+                    id: assetId,
+                    name: typeof result.asset.name === "string" ? result.asset.name : assetId,
+                    price: typeof result.asset.price === "number" ? result.asset.price : undefined
+                }
+                : result.source === "catalog" ? result.asset : undefined;
+        },
+        findWindowAsset: assetId => {
+            const result = resolve(assetId, catalogLookups.findWindowAsset?.(assetId));
+            return result.source === "snapshot"
+                ? {
+                    id: assetId,
+                    name: typeof result.asset.name === "string" ? result.asset.name : assetId,
+                    price: typeof result.asset.price === "number" ? result.asset.price : undefined
+                }
+                : result.source === "catalog" ? result.asset : undefined;
+        },
+        findFloorMaterial: materialId => {
+            const result = resolve(
+                materialId,
+                catalogLookups.findFloorMaterial?.(materialId)
+            );
+            if (result.source !== "snapshot") {
+                return result.source === "catalog" ? result.asset : undefined;
+            }
+            const entry = result.asset;
+            const length = typeof entry.length === "number" ? entry.length : undefined;
+            const width = typeof entry.width === "number" ? entry.width : undefined;
+            const pricePerPiece = typeof entry.pricePerPiece === "number"
+                ? entry.pricePerPiece
+                : undefined;
+            return {
+                id: materialId,
+                name: typeof entry.name === "string" ? entry.name : materialId,
+                category: "flooring",
+                pricePerSquareMeter: pricePerPiece !== undefined && length && width
+                    ? pricePerPiece / (length * width)
+                    : typeof entry.price === "number" ? entry.price : 0,
+                pricePerPiece,
+                priceConfigured:
+                    typeof entry.price === "number" || pricePerPiece !== undefined,
+                length,
+                width
+            };
+        },
+        findWallMaterial: materialId => {
+            const result = resolve(
+                materialId,
+                catalogLookups.findWallMaterial?.(materialId)
+            );
+            if (result.source !== "snapshot") {
+                return result.source === "catalog" ? result.asset : undefined;
+            }
+            const entry = result.asset;
+            const price = typeof entry.price === "number" ? entry.price : 0;
+            const isPaint = String(entry.category ?? "").toLowerCase() === "paint";
+            return {
+                id: materialId,
+                name: typeof entry.name === "string" ? entry.name : materialId,
+                category: "wallFinish",
+                pricePerSquareMeter: price,
+                pricePerLiter: isPaint ? price : undefined,
+                priceConfigured: typeof entry.price === "number"
+            };
+        }
+    };
 }

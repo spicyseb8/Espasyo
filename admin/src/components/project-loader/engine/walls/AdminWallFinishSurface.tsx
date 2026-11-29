@@ -3,6 +3,7 @@ import {
     useMemo,
     useState
 } from "react";
+import { Html } from "@react-three/drei";
 
 import {
     ExtrudeGeometry,
@@ -40,6 +41,7 @@ import type {
 import type {
     AdminWallPieceData
 } from "./AdminWallMeshBuilder";
+import { useAdminProjectAssetResolution } from "../../ProjectAssetResolutionContext";
 
 
 interface AdminWallFinishSurfaceProps {
@@ -58,10 +60,6 @@ const FINISH_THICKNESS =
 
 const FINISH_GAP =
     0.002;
-
-
-const DEFAULT_COLOR =
-    "#FFFFFF";
 
 
 function useWallTexture(
@@ -253,13 +251,18 @@ export default function AdminWallFinishSurface({
     finish
 }: AdminWallFinishSurfaceProps) {
 
+    const assetResolution = useAdminProjectAssetResolution();
+    const snapshotEntry = assetResolution.mode === "live"
+        ? undefined
+        : assetResolution.manifest?.assets.find(asset => asset.assetId === finish.materialId);
+    const snapshotMaterial = assetResolution.wallMaterials.get(finish.materialId) ?? null;
     const [
         material,
         setMaterial
     ] = useState<Material | null>(() =>
-        findCachedWallMaterial(
-            finish.materialId
-        ) ?? null
+        snapshotEntry
+            ? snapshotMaterial
+            : findCachedWallMaterial(finish.materialId) ?? null
     );
 
 
@@ -267,6 +270,12 @@ export default function AdminWallFinishSurface({
 
         let cancelled =
             false;
+        if (snapshotEntry) {
+            setMaterial(snapshotMaterial);
+            return () => {
+                cancelled = true;
+            };
+        }
 
 
         async function loadMaterial() {
@@ -325,9 +334,7 @@ export default function AdminWallFinishSurface({
 
         };
 
-    }, [
-        finish.materialId
-    ]);
+    }, [finish.materialId, snapshotEntry, snapshotMaterial]);
 
 
     const texture =
@@ -549,7 +556,7 @@ export default function AdminWallFinishSurface({
 
                 color:
                     material?.color ??
-                    DEFAULT_COLOR,
+                    "#d7dce2",
 
                 roughness:
                     material?.roughness ??
@@ -589,20 +596,24 @@ export default function AdminWallFinishSurface({
     ]);
 
 
-    if (!material) {
-
-        return null;
-
-    }
-
-
     if (
         piece.kind === "arch" &&
         archGeometry
     ) {
 
         return (
-
+            <>
+            {!material && (
+                <Html center position={[
+                    position.x,
+                    position.y + piece.height / 2,
+                    position.z
+                ]}>
+                    <span className="rounded bg-zinc-800/90 px-2 py-1 text-[11px] font-semibold text-white">
+                        Asset no longer available
+                    </span>
+                </Html>
+            )}
             <mesh
 
                 geometry={
@@ -637,14 +648,25 @@ export default function AdminWallFinishSurface({
                 }
 
             />
-
+            </>
         );
 
     }
 
 
     return (
-
+        <>
+        {!material && (
+            <Html center position={[
+                position.x,
+                position.y + piece.height / 2,
+                position.z
+            ]}>
+                <span className="rounded bg-zinc-800/90 px-2 py-1 text-[11px] font-semibold text-white">
+                    Asset no longer available
+                </span>
+            </Html>
+        )}
         <mesh
 
             position={
@@ -691,7 +713,7 @@ export default function AdminWallFinishSurface({
             />
 
         </mesh>
-
+        </>
     );
 
 }

@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import EditorProvider from "../context/EditorProvider";
 import useEditor from "../context/editor/useEditor";
 import { preloadProjectAssets } from "../engine/AssetPreloader";
+import type { ClientProjectAssetResolution } from "../engine/ProjectAssetResolutionContext";
 import LoadingScreen from "../scene/LoadingScreen";
 import Editor from "../Studio/Editor/Editor";
 import { ProjectApiError } from "../services/projectApi";
@@ -20,6 +21,8 @@ function StudioInspirationPreviewContent() {
     const { publicId } = useParams<{ publicId: string }>();
     const { dispatch } = useEditor();
     const [attempt, setAttempt] = useState(0);
+    const [assetResolution, setAssetResolution] =
+        useState<ClientProjectAssetResolution | undefined>();
     const [loadedPreview, setLoadedPreview] = useState<{
         publicId: string | undefined;
         attempt: number;
@@ -47,6 +50,7 @@ function StudioInspirationPreviewContent() {
         const controller = new AbortController();
         const generation = ++loadGeneration.current;
         dispatch({ type: "CLEAR_PROJECT" });
+        setAssetResolution(undefined);
 
         if (!publicId) {
             return () => controller.abort();
@@ -55,13 +59,17 @@ function StudioInspirationPreviewContent() {
         void (async () => {
             try {
                 const preview = await getPublicProjectPreview(publicId, controller.signal);
-                await preloadProjectAssets(preview.projectData);
+                const resolvedAssets = await preloadProjectAssets(
+                    preview.projectData,
+                    { mode: "approved", manifest: preview.assetManifest }
+                );
                 if (cancelled || generation !== loadGeneration.current) return;
                 const editorProjectData = toEditorProjectData(preview);
                 dispatch({
                     type: "LOAD_PROJECT",
                     payload: editorProjectData
                 });
+                setAssetResolution(resolvedAssets);
                 setLoadedPreview({
                     publicId,
                     attempt,
@@ -183,7 +191,7 @@ function StudioInspirationPreviewContent() {
         );
     }
 
-    return <Editor viewOnly viewOnlyTitle={title} />;
+    return <Editor viewOnly viewOnlyTitle={title} assetResolution={assetResolution} />;
 }
 
 export default function StudioInspirationPreview() {

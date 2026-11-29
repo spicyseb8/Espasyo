@@ -2,6 +2,7 @@ import { useGLTF } from "@react-three/drei";
 
 import type { SavedProjectData } from "@/components/project-loader/ProjectTypes";
 import type { Asset } from "@/components/project-loader/engine/assets/Asset";
+import type { Material } from "@/components/project-loader/engine/materials/MaterialTypes";
 import { getDoorWindowAssets } from "./FirebaseDoorWindowLibrary";
 import {
     getDefaultFloorMaterial,
@@ -11,6 +12,12 @@ import {
 } from "./floorsload";
 import { getFurnitureAssets } from "./furnitureload";
 import { getWallMaterials, preloadWallTexture } from "./wallsload";
+import {
+    resolveProjectAsset,
+    type ProjectAssetResolutionMode,
+    type SubmissionAssetEntry
+} from "../../../../shared/submissionAssetManifest";
+import type { AdminProjectAssetResolution } from "@/components/project-loader/ProjectAssetResolutionContext";
 
 const TEXTURE_BATCH_SIZE = 4;
 
@@ -79,9 +86,109 @@ function logCatalogFailure<T>(
     return undefined;
 }
 
+function snapshotUrl(entry: SubmissionAssetEntry, field: string): string | undefined {
+    const value = entry[field];
+    return typeof value === "string" && /^https?:\/\//i.test(value)
+        ? value
+        : undefined;
+}
+
+function buildSnapshotModel(entry: SubmissionAssetEntry): Asset | null {
+    const assetType = String(entry.asset_type ?? "").trim().toLowerCase();
+    const category = String(entry.category ?? "").trim().toLowerCase();
+    const type = category === "door" || category === "doors"
+        ? "door"
+        : category === "window" || category === "windows"
+            ? "window"
+            : assetType === "furniture"
+                ? "furniture"
+                : null;
+    if (!type) return null;
+    const numeric = (value: unknown) =>
+        typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    const placementSurface = entry.placement_surface;
+    const hasSinglePlacementSurface = placementSurface === "floor" ||
+        placementSurface === "wall" ||
+        placementSurface === "furniture";
+    return {
+        id: entry.assetId,
+        name: typeof entry.name === "string" ? entry.name : entry.assetId,
+        thumbnail: snapshotUrl(entry, "thumbnail_url") ?? "",
+        model: snapshotUrl(entry, "model_url") ?? "",
+        type,
+        price: numeric(entry.price),
+        rotationOffsetY: numeric(entry.rotation_offset_y) ??
+            (type === "furniture" ? 0 : Math.PI / 2),
+        scale: numeric(entry.scale) ?? (type === "window" ? 0.6 : 1),
+        depthOffset: numeric(entry.depth_offset),
+        placementSurfaces: Array.isArray(entry.placement_surfaces)
+            ? entry.placement_surfaces.filter((value): value is "floor" | "wall" | "furniture" =>
+                value === "floor" || value === "wall" || value === "furniture")
+            : hasSinglePlacementSurface
+                ? [placementSurface]
+                : undefined,
+        snapTargets: Array.isArray(entry.snap_targets)
+            ? entry.snap_targets.filter((value): value is "wall" | "furniture" =>
+                value === "wall" || value === "furniture")
+            : undefined
+    };
+}
+
+function buildSnapshotMaterial(
+    entry: SubmissionAssetEntry,
+    category: "flooring" | "wallFinish"
+): Material | null {
+    const assetType = String(entry.asset_type ?? "").trim().toLowerCase();
+    if (
+        category === "flooring" && assetType !== "floor" ||
+        category === "wallFinish" &&
+            assetType !== "wall" && entry.shareWithWalls !== true
+    ) {
+        return null;
+    }
+    const length = typeof entry.length === "number" && entry.length > 0
+        ? entry.length
+        : undefined;
+    const width = typeof entry.width === "number" && entry.width > 0
+        ? entry.width
+        : undefined;
+    const pricePerPiece = typeof entry.pricePerPiece === "number"
+        ? entry.pricePerPiece
+        : undefined;
+    const price = typeof entry.price === "number" ? entry.price : 0;
+    return {
+        id: entry.assetId,
+        name: typeof entry.name === "string" ? entry.name : entry.assetId,
+        category,
+        pricePerSquareMeter: pricePerPiece !== undefined && length && width
+            ? pricePerPiece / (length * width)
+            : price,
+        pricePerPiece,
+        length,
+        width,
+        floorMaterialMode: entry.floorMaterialMode === "single-tile"
+            ? "single-tile"
+            : undefined,
+        floorPattern: typeof entry.floorPattern === "string"
+            ? entry.floorPattern as Material["floorPattern"]
+            : undefined,
+        thumbnail: snapshotUrl(entry, "thumbnail_url"),
+        texture: snapshotUrl(entry, "base_color_url") ??
+            snapshotUrl(entry, "diffuse_url"),
+        color: typeof entry.color === "string" ? entry.color : undefined,
+        roughness: typeof entry.roughness === "number" ? entry.roughness : undefined,
+        metalness: typeof entry.metalness === "number" ? entry.metalness : undefined
+    };
+}
+
 export async function preloadAdminProjectAssets(
     projectData: SavedProjectData
-): Promise<string[]> {
+): Promise<{
+    unavailableAssetIds: string[];
+    resolution: AdminProjectAssetResolution;
+}> {
+    const mode: ProjectAssetResolutionMode = projectData.assetResolutionMode ?? "live";
+    const manifest = projectData.submissionAssetManifest ?? null;
     const floorProjects = projectData.floors?.map((floor, index) => ({
         ...floor.structure,
         furniture: floor.furniture ?? floor.structure.furniture ??
@@ -132,18 +239,34 @@ export async function preloadAdminProjectAssets(
     );
 
     const unavailableAssetIds = new Set<string>();
-    const modelUrls = uniqueUrls(
-        [...projectAssetIds].flatMap(assetId => {
-            const asset = assetsById.get(assetId);
-            if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
-                unavailableAssetIds.add(assetId);
-                console.warn("Project asset not found for preloading:", assetId);
-                return [];
-            }
-
-            return [asset.model];
-        })
-    );
+    const modelAssets = new Map<string, Asset>();
+    const resolvedModelUrls: string[] = [];
+    for (const assetId of projectAssetIds) {
+        const resolved = resolveProjectAsset(
+            assetId,
+            mode,
+            manifest,
+            assetsById.get(assetId)
+        );
+        const asset = resolved.source === "snapshot"
+            ? buildSnapshotModel(resolved.asset)
+            : resolved.source === "catalog"
+                ? resolved.asset
+                : null;
+        if (!asset) {
+            unavailableAssetIds.add(assetId);
+            console.warn("Project asset no longer available:", assetId);
+            continue;
+        }
+        modelAssets.set(assetId, asset);
+        if (typeof asset.model !== "string" || asset.model.trim() === "") {
+            unavailableAssetIds.add(assetId);
+            console.warn("Project asset has no usable model path:", assetId);
+            continue;
+        }
+        resolvedModelUrls.push(asset.model);
+    }
+    const modelUrls = uniqueUrls(resolvedModelUrls);
 
     const floorMaterialIds = new Set(
         [projectData, ...floorProjects].flatMap(floor =>
@@ -157,21 +280,50 @@ export async function preloadAdminProjectAssets(
             )
         )
     );
-    const availableFloorIds = new Set(floorMaterials.map(material => material.id));
-    const availableWallIds = new Set(wallMaterials.map(material => material.id));
+    const floorOverrides = new Map<string, Material>();
+    const wallOverrides = new Map<string, Material>();
+    const selectedFloorMaterials: Material[] = [];
+    const selectedWallMaterials: Material[] = [];
     for (const materialId of floorMaterialIds) {
-        if (!availableFloorIds.has(materialId)) unavailableAssetIds.add(materialId);
+        const resolved = resolveProjectAsset(
+            materialId,
+            mode,
+            manifest,
+            floorMaterials.find(material => material.id === materialId)
+        );
+        const material = resolved.source === "snapshot"
+            ? buildSnapshotMaterial(resolved.asset, "flooring")
+            : resolved.source === "catalog"
+                ? resolved.asset
+                : null;
+        if (!material || (!material.texture && !material.color)) {
+            unavailableAssetIds.add(materialId);
+            console.warn("Project floor finish no longer available:", materialId);
+            continue;
+        }
+        selectedFloorMaterials.push(material);
+        if (resolved.source === "snapshot") floorOverrides.set(materialId, material);
     }
     for (const materialId of wallMaterialIds) {
-        if (!availableWallIds.has(materialId)) unavailableAssetIds.add(materialId);
+        const resolved = resolveProjectAsset(
+            materialId,
+            mode,
+            manifest,
+            wallMaterials.find(material => material.id === materialId)
+        );
+        const material = resolved.source === "snapshot"
+            ? buildSnapshotMaterial(resolved.asset, "wallFinish")
+            : resolved.source === "catalog"
+                ? resolved.asset
+                : null;
+        if (!material || (!material.texture && !material.color)) {
+            unavailableAssetIds.add(materialId);
+            console.warn("Project wall finish no longer available:", materialId);
+            continue;
+        }
+        selectedWallMaterials.push(material);
+        if (resolved.source === "snapshot") wallOverrides.set(materialId, material);
     }
-
-    const selectedFloorMaterials = floorMaterials.filter(material =>
-        floorMaterialIds.has(material.id)
-    );
-    const selectedWallMaterials = wallMaterials.filter(material =>
-        wallMaterialIds.has(material.id)
-    );
     const floorTextureUrls = uniqueUrls([
         LOCAL_DEFAULT_FLOOR_TEXTURE,
         defaultFloor?.texture,
@@ -191,17 +343,30 @@ export async function preloadAdminProjectAssets(
     );
     for (const material of selectedFloorMaterials) {
         if (
-            !material.texture ||
-            !loadedFloorTextureUrls.has(material.texture.trim())
+            material.texture &&
+            !loadedFloorTextureUrls.has(material.texture.trim()) &&
+            !material.color
         ) {
             unavailableAssetIds.add(material.id);
         }
     }
     for (const material of selectedWallMaterials) {
-        if (!material.texture || failedWallUrls.has(material.texture.trim())) {
-            unavailableAssetIds.add(material.id);
+        if (
+            !material.texture ||
+            failedWallUrls.has(material.texture.trim())
+        ) {
+            if (!material.color) unavailableAssetIds.add(material.id);
         }
     }
 
-    return [...unavailableAssetIds];
+    return {
+        unavailableAssetIds: [...unavailableAssetIds],
+        resolution: {
+            mode,
+            manifest,
+            modelAssets,
+            floorMaterials: floorOverrides,
+            wallMaterials: wallOverrides
+        }
+    };
 }

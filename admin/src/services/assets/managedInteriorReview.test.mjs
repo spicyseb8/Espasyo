@@ -245,20 +245,31 @@ test("admin review requests the submitted snapshot through its authorized file k
     const loaded = await loadAdminManagedProjectForReview(
         createMetadata({
             reviewSnapshotType: "submitted",
-            submittedSubmissionId: "submission-id"
+            submittedSubmissionId: "submission-id",
+            projectStatus: "revision-requested"
         }),
         async kind => {
             calls.push(kind);
-            return kind === "structure"
-                ? createStructure()
-                : {
+            if (kind === "submitted-structure") return createStructure();
+            if (kind === "submitted-assets") {
+                return {
+                    schemaVersion: 1,
+                    projectId: "PRJ-00126",
                     ownerId: "client-uid",
-                    furniture: [furniturePlacement]
+                    submissionId: "submission-id",
+                    assets: [{ assetId: "asset-chair", model_path: "snapshot.glb" }]
                 };
+            }
+            return {
+                ownerId: "client-uid",
+                furniture: [furniturePlacement]
+            };
         }
     );
-    assert.deepEqual(calls, ["structure", "submitted"]);
+    assert.deepEqual(calls, ["submitted-structure", "submitted", "submitted-assets"]);
     assert.deepEqual(loaded.furniture, [furniturePlacement]);
+    assert.equal(loaded.assetResolutionMode, "submitted");
+    assert.equal(loaded.submissionAssetManifest.assets[0].model_path, "snapshot.glb");
 });
 
 test("admin review rejects wrong project/client references and invalid furniture data", async () => {
