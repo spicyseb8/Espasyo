@@ -63,6 +63,7 @@ function isBudgetRelevantAction(action: EditorAction): boolean {
         case "ADD_FURNITURE":
         case "UPDATE_FURNITURE":
         case "REMOVE_FURNITURE":
+        case "REMOVE_DISCONTINUED_ASSET":
         case "ADD_DOOR":
         case "UPDATE_DOOR":
         case "REMOVE_DOOR":
@@ -131,6 +132,7 @@ const GLOBAL_EDITOR_ACTIONS = new Set<EditorAction["type"]>([
     "ADD_FURNITURE",
     "UPDATE_FURNITURE",
     "REMOVE_FURNITURE",
+    "REMOVE_DISCONTINUED_ASSET",
     "SET_PROJECT_BUDGET",
     "ADD_DOOR",
     "UPDATE_DOOR",

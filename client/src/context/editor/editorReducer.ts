@@ -1,5 +1,8 @@
 import type { EditorState } from "./types";
-import type { EditorAction } from "./editorActions";
+import type {
+    DiscontinuedAssetRemovalTarget,
+    EditorAction
+} from "./editorActions";
 import { Vector3 } from "three";
 import { initialState } from "./initialState";
 import type { Wall } from "../../engine/walls/WallTypes";
@@ -21,7 +24,189 @@ import {
     getWallPaintFaceKey,
     getWallPaintSections
 } from "../../../../shared/wallPaintSeparators";
+import type {
+    FloorPaintSeparatorMap,
+    WallPaintSeparatorMap
+} from "../../../../shared/wallPaintSeparators";
 import { Tool } from "./tools";
+
+function removeAssetFromFinishRecord(
+    finishes: Record<string, string>,
+    assetId: string
+): Record<string, string> {
+    return Object.fromEntries(
+        Object.entries(finishes).filter(([, value]) => value !== assetId)
+    );
+}
+
+function removeAssetFromNestedFinishRecord(
+    finishes: Record<string, Record<string, string>>,
+    assetId: string
+): Record<string, Record<string, string>> {
+    return Object.fromEntries(
+        Object.entries(finishes)
+            .map(([key, value]) => [
+                key,
+                removeAssetFromFinishRecord(value, assetId)
+            ])
+            .filter(([, value]) => Object.keys(value).length > 0)
+    );
+}
+
+function removeAssetFromPaintFaces<T extends WallPaintSeparatorMap | FloorPaintSeparatorMap>(
+    faces: T,
+    assetId: string
+): T {
+    return Object.fromEntries(
+        Object.entries(faces).map(([key, face]) => [
+            key,
+            {
+                ...face,
+                sectionMaterials: removeAssetFromFinishRecord(
+                    face.sectionMaterials,
+                    assetId
+                )
+            }
+        ])
+    ) as T;
+}
+
+type DiscontinuedAssetCollections = Pick<
+    EditorFloorData,
+    | "floorId"
+    | "furniture"
+    | "floorFinishes"
+    | "wallFinishes"
+    | "wallPaintSeparators"
+    | "floorPaintSeparators"
+>;
+
+function removeTargetedDiscontinuedAsset(
+    floor: DiscontinuedAssetCollections,
+    assetId: string,
+    target: DiscontinuedAssetRemovalTarget
+): DiscontinuedAssetCollections {
+    if (floor.floorId !== target.floorId) {
+        return floor;
+    }
+
+    switch (target.kind) {
+        case "furniture": {
+            const furniture = floor.furniture.filter(item =>
+                item.id !== target.itemId || item.assetId !== assetId
+            );
+            return furniture.length === floor.furniture.length
+                ? floor
+                : { ...floor, furniture };
+        }
+        case "floor-finish": {
+            if (floor.floorFinishes[target.regionId] !== assetId) {
+                return floor;
+            }
+            const floorFinishes = { ...floor.floorFinishes };
+            delete floorFinishes[target.regionId];
+            return { ...floor, floorFinishes };
+        }
+        case "floor-section-finish": {
+            const face = floor.floorPaintSeparators[target.regionId];
+            if (face?.sectionMaterials[target.sectionId] !== assetId) {
+                return floor;
+            }
+            const sectionMaterials = { ...face.sectionMaterials };
+            delete sectionMaterials[target.sectionId];
+            return {
+                ...floor,
+                floorPaintSeparators: {
+                    ...floor.floorPaintSeparators,
+                    [target.regionId]: { ...face, sectionMaterials }
+                }
+            };
+        }
+        case "wall-finish": {
+            const assignments = floor.wallFinishes[target.regionId];
+            if (!assignments) {
+                return floor;
+            }
+            const keys = [
+                getWallFinishSideKey(target.wallId, target.side),
+                target.wallId
+            ].filter(key => assignments[key] === assetId);
+            if (keys.length === 0) {
+                return floor;
+            }
+            const nextAssignments = { ...assignments };
+            keys.forEach(key => delete nextAssignments[key]);
+            const wallFinishes = { ...floor.wallFinishes };
+            if (Object.keys(nextAssignments).length > 0) {
+                wallFinishes[target.regionId] = nextAssignments;
+            } else {
+                delete wallFinishes[target.regionId];
+            }
+            return { ...floor, wallFinishes };
+        }
+        case "wall-section-finish": {
+            const faceKey = getWallPaintFaceKey(target.wallId, target.side);
+            const face = floor.wallPaintSeparators[faceKey];
+            if (!face) {
+                return floor;
+            }
+            const sectionMaterials = { ...face.sectionMaterials };
+            const explicitSectionAssignment =
+                sectionMaterials[target.sectionId] === assetId;
+            if (explicitSectionAssignment) {
+                delete sectionMaterials[target.sectionId];
+            }
+
+            const baseAssignments = target.baseRegionId
+                ? floor.wallFinishes[target.baseRegionId]
+                : undefined;
+            const baseKeys = baseAssignments
+                ? [
+                    getWallFinishSideKey(target.wallId, target.side),
+                    target.wallId
+                ].filter(key => baseAssignments[key] === assetId)
+                : [];
+            if (!explicitSectionAssignment && baseKeys.length === 0) {
+                return floor;
+            }
+
+            if (baseAssignments && baseKeys.length > 0 && target.baseRegionId) {
+                for (const section of getWallPaintSections(face)) {
+                    if (
+                        section.id !== target.sectionId &&
+                        sectionMaterials[section.id] === undefined
+                    ) {
+                        sectionMaterials[section.id] = assetId;
+                    }
+                }
+                const nextAssignments = { ...baseAssignments };
+                baseKeys.forEach(key => delete nextAssignments[key]);
+                const nextWallFinishes = { ...floor.wallFinishes };
+                if (Object.keys(nextAssignments).length > 0) {
+                    nextWallFinishes[target.baseRegionId] = nextAssignments;
+                } else {
+                    delete nextWallFinishes[target.baseRegionId];
+                }
+                return {
+                    ...floor,
+                    wallFinishes: nextWallFinishes,
+                    wallPaintSeparators: {
+                        ...floor.wallPaintSeparators,
+                        [faceKey]: { ...face, sectionMaterials }
+                    }
+                };
+            }
+            return {
+                ...floor,
+                wallPaintSeparators: {
+                    ...floor.wallPaintSeparators,
+                    [faceKey]: { ...face, sectionMaterials }
+                }
+            };
+        }
+    }
+}
+
 function reduceEditorAction(
     state: EditorState,
     action: EditorAction
@@ -813,6 +998,137 @@ function reduceEditorAction(
                         ? null
                         : state.movingFurnitureId
             };
+        case "REMOVE_DISCONTINUED_ASSET": {
+            if (
+                state.walkthroughMode ||
+                state.workflowType !== "admin-managed" ||
+                !action.payload.assetId
+            ) {
+                return state;
+            }
+            const { assetId } = action.payload;
+            if (action.payload.target) {
+                const target = action.payload.target;
+                if (target.floorId === state.activeFloorId) {
+                    const activeCollections: DiscontinuedAssetCollections = {
+                        floorId: state.activeFloorId,
+                        furniture: state.furniture,
+                        floorFinishes: state.floorFinishes,
+                        wallFinishes: state.wallFinishes,
+                        wallPaintSeparators: state.wallPaintSeparators,
+                        floorPaintSeparators: state.floorPaintSeparators
+                    };
+                    const updated = removeTargetedDiscontinuedAsset(
+                        activeCollections,
+                        assetId,
+                        target
+                    );
+                    if (updated === activeCollections) {
+                        return state;
+                    }
+                    return {
+                        ...state,
+                        furniture: updated.furniture,
+                        floorFinishes: updated.floorFinishes,
+                        wallFinishes: updated.wallFinishes,
+                        wallPaintSeparators: updated.wallPaintSeparators,
+                        floorPaintSeparators: updated.floorPaintSeparators,
+                        selectedFurnitureId:
+                            target.kind === "furniture" &&
+                            state.selectedFurnitureId === target.itemId
+                                ? null
+                                : state.selectedFurnitureId,
+                        movingFurnitureId:
+                            target.kind === "furniture" &&
+                            state.movingFurnitureId === target.itemId
+                                ? null
+                                : state.movingFurnitureId
+                    };
+                }
+
+                let changed = false;
+                const floors = state.floors.map(floor => {
+                    if (floor.floorId !== target.floorId) {
+                        return floor;
+                    }
+                    const updated = removeTargetedDiscontinuedAsset(
+                        floor,
+                        assetId,
+                        target
+                    );
+                    if (updated === floor) {
+                        return floor;
+                    }
+                    changed = true;
+                    return { ...floor, ...updated };
+                });
+                return changed ? { ...state, floors } : state;
+            }
+            const removedFurnitureIds = new Set(
+                state.furniture
+                    .filter(item => item.assetId === assetId)
+                    .map(item => item.id)
+            );
+            const currentFloorData = {
+                furniture: state.furniture,
+                floorFinishes: state.floorFinishes,
+                wallFinishes: state.wallFinishes,
+                wallPaintSeparators: state.wallPaintSeparators,
+                floorPaintSeparators: state.floorPaintSeparators
+            };
+            const floors = state.floors.map(floor => {
+                const source = floor.floorId === state.activeFloorId
+                    ? { ...floor, ...currentFloorData }
+                    : floor;
+                return {
+                    ...source,
+                    furniture: source.furniture.filter(item => item.assetId !== assetId),
+                    floorFinishes: removeAssetFromFinishRecord(
+                        source.floorFinishes,
+                        assetId
+                    ),
+                    wallFinishes: removeAssetFromNestedFinishRecord(
+                        source.wallFinishes,
+                        assetId
+                    ),
+                    wallPaintSeparators: removeAssetFromPaintFaces(
+                        source.wallPaintSeparators,
+                        assetId
+                    ),
+                    floorPaintSeparators: removeAssetFromPaintFaces(
+                        source.floorPaintSeparators,
+                        assetId
+                    )
+                };
+            });
+            return {
+                ...state,
+                furniture: state.furniture.filter(item => item.assetId !== assetId),
+                floorFinishes: removeAssetFromFinishRecord(
+                    state.floorFinishes,
+                    assetId
+                ),
+                wallFinishes: removeAssetFromNestedFinishRecord(
+                    state.wallFinishes,
+                    assetId
+                ),
+                wallPaintSeparators: removeAssetFromPaintFaces(
+                    state.wallPaintSeparators,
+                    assetId
+                ),
+                floorPaintSeparators: removeAssetFromPaintFaces(
+                    state.floorPaintSeparators,
+                    assetId
+                ),
+                floors,
+                selectedFurnitureId: removedFurnitureIds.has(state.selectedFurnitureId ?? "")
+                    ? null
+                    : state.selectedFurnitureId,
+                movingFurnitureId: removedFurnitureIds.has(state.movingFurnitureId ?? "")
+                    ? null
+                    : state.movingFurnitureId
+            };
+        }
         case "ADD_OPENING":
             if (state.walkthroughMode) return state;
             if (state.workflowType === "admin-managed") return state;

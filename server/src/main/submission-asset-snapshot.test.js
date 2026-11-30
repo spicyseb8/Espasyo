@@ -246,7 +246,7 @@ test("a missing asset fails before submission commit and removes partial copies"
       commitCalled = true;
       submissions.set("submission-missing", { assetManifestPath: manifestPath });
     }),
-    /missing-asset.*missing.*Replace this asset/,
+    /These design assets are no longer available:.*missing-asset.*Replace or remove them before submitting/,
   );
 
   assert.equal(commitCalled, false);

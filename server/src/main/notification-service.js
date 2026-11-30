@@ -184,3 +184,32 @@ export async function createNotification(db, payload) {
     return notificationId;
   });
 }
+
+export async function createProjectNotificationIfStillEligible(
+  db,
+  projectId,
+  assetId,
+  payload,
+) {
+  const projectReference = db.collection("projects").doc(projectId);
+  return db.runTransaction(async transaction => {
+    const projectSnapshot = await transaction.get(projectReference);
+    if (!projectSnapshot.exists) return null;
+    const project = projectSnapshot.data() ?? {};
+    if (
+      project.workflowType !== "admin-managed" ||
+      !["ongoing", "revision-requested"].includes(project.projectStatus) ||
+      !Array.isArray(project.designAssetIds) ||
+      !project.designAssetIds.includes(assetId) ||
+      typeof project.ownerId !== "string" ||
+      !project.ownerId
+    ) {
+      return null;
+    }
+
+    return addNotificationToTransaction(transaction, db, {
+      ...payload,
+      recipients: [project.ownerId],
+    });
+  });
+}

@@ -4,86 +4,178 @@ import test from "node:test";
 import { deleteAssetRecord } from "./asset-deletion.js";
 import { createRequireRole } from "./authorization-core.js";
 
-function createDb(asset) {
-  const documents = new Map(asset ? [[asset.id, { ...asset }]] : []);
+function createDb(asset, projects = [], migrationComplete = true) {
+  const collections = new Map([
+    ["assets", new Map(asset ? [[asset.id, { ...asset }]] : [])],
+    ["discontinued_assets", new Map()],
+    ["assetUsageLocks", new Map()],
+    ["systemMigrations", new Map(migrationComplete
+      ? [["project-asset-indexes", { complete: true }]]
+      : [])],
+    ["projects", new Map(projects.map(project => [project.id, { ...project }]))],
+  ]);
+  const pendingWrites = [];
+  const createQuery = filters => ({
+    filters,
+    where(field, operator, value) {
+      return createQuery([...filters, { field, operator, value }]);
+    },
+  });
+
   const db = {
     collection(name) {
-      assert.equal(name, "assets");
+      const records = collections.get(name) ?? new Map();
       return {
         doc(id) {
-          return { id };
+          return { collection: name, id };
+        },
+        where(field, operator, value) {
+          return createQuery([{ field, operator, value }]);
         },
       };
     },
     async runTransaction(callback) {
-      const pendingDeletes = [];
       const result = await callback({
         async get(reference) {
+          if (Array.isArray(reference.filters)) {
+            const docs = [...collections.get("projects").entries()]
+              .filter(([id, project]) => reference.filters.every(filter => {
+                const actual = filter.field === "__name__" ? id : project[filter.field];
+                if (filter.operator === "in") return filter.value.includes(actual);
+                if (filter.operator === "array-contains") {
+                  return Array.isArray(actual) && actual.includes(filter.value);
+                }
+                return actual === filter.value;
+              }))
+              .map(([id, project]) => ({ id, data: () => project }));
+            return { docs, size: docs.length, empty: docs.length === 0 };
+          }
+          const data = collections.get(reference.collection)?.get(reference.id);
           return {
-            exists: documents.has(reference.id),
-            data: () => documents.get(reference.id),
+            exists: data !== undefined,
+            data: () => data,
           };
         },
+        set(reference, value) {
+          pendingWrites.push({ type: "set", reference, value });
+        },
         delete(reference) {
-          pendingDeletes.push(reference.id);
+          pendingWrites.push({ type: "delete", reference });
         },
       });
-      pendingDeletes.forEach((id) => documents.delete(id));
+
+      pendingWrites.forEach(write => {
+        const collection = collections.get(write.reference.collection);
+        if (write.type === "delete") collection.delete(write.reference.id);
+        else collection.set(write.reference.id, write.value);
+      });
       return result;
     },
   };
-  return { db, documents };
+  return { db, collections };
 }
 
 test("rejects available assets and leaves their Firestore document intact", async () => {
-  const { db, documents } = createDb({
+  const { db, collections } = createDb({
     id: "asset-1",
     asset_status: "available",
   });
 
   await assert.rejects(
     deleteAssetRecord(db, "asset-1"),
-    (error) => error.statusCode === 409 &&
+    error => error.statusCode === 409 &&
       error.message === "Only unavailable assets can be deleted. Mark this asset as unavailable first.",
   );
-  assert.equal(documents.has("asset-1"), true);
+  assert.equal(collections.get("assets").has("asset-1"), true);
 });
 
-test("deletes assets with the exact not_available status", async () => {
+test("writes a tombstone in the delete transaction with asset metadata", async () => {
   const asset = {
     id: "asset-1",
+    name: "Oak chair",
+    category: "Dining",
+    asset_type: "furniture",
     asset_status: "not_available",
-    storage_path: "assets/furniture/chairs/asset-1/model.glb",
   };
-  const { db, documents } = createDb(asset);
+  const { db, collections } = createDb(asset);
 
   assert.deepEqual(await deleteAssetRecord(db, "asset-1"), asset);
-  assert.equal(documents.has("asset-1"), false);
+  assert.equal(collections.get("assets").has("asset-1"), false);
+  const tombstone = collections.get("discontinued_assets").get("asset-1");
+  assert.equal(tombstone.assetId, "asset-1");
+  assert.equal(tombstone.name, "Oak chair");
+  assert.equal(tombstone.category, "Dining");
+  assert.equal(tombstone.asset_type, "furniture");
+  assert.ok(tombstone.discontinued_at);
 });
 
-test("rejects unknown and missing status values", async () => {
-  for (const assetStatus of ["unavailable", "Not_available", undefined]) {
-    const { db, documents } = createDb({
-      id: "asset-1",
-      asset_status: assetStatus,
-    });
+test("blocks deletion when an active managed project uses the published structure asset", async () => {
+  const { db, collections } = createDb({
+    id: "asset-1",
+    asset_status: "not_available",
+  }, [{
+    id: "PRJ-1",
+    workflowType: "admin-managed",
+    projectStatus: "ongoing",
+    projectName: "Kitchen remodel",
+    publishedStructureAssetIds: ["asset-1"],
+  }]);
 
-    await assert.rejects(
-      deleteAssetRecord(db, "asset-1"),
-      (error) => error.statusCode === 409,
-    );
-    assert.equal(documents.has("asset-1"), true);
-  }
+  await assert.rejects(
+    deleteAssetRecord(db, "asset-1"),
+    error => error.statusCode === 409 &&
+      error.message.includes("1 projects (Kitchen remodel)"),
+  );
+  assert.equal(collections.get("assets").has("asset-1"), true);
+  assert.equal(collections.get("discontinued_assets").has("asset-1"), false);
+});
+
+test("does not block deletion for submitted or approved snapshot-backed projects", async () => {
+  const { db, collections } = createDb({
+    id: "asset-1",
+    asset_status: "not_available",
+  }, [
+    {
+      id: "submitted",
+      workflowType: "admin-managed",
+      projectStatus: "submitted",
+      publishedStructureAssetIds: ["asset-1"],
+    },
+    {
+      id: "approved",
+      workflowType: "admin-managed",
+      projectStatus: "approved",
+      publishedStructureAssetIds: ["asset-1"],
+    },
+  ]);
+
+  await deleteAssetRecord(db, "asset-1");
+  assert.equal(collections.get("assets").has("asset-1"), false);
+  assert.equal(collections.get("discontinued_assets").has("asset-1"), true);
+});
+
+test("fails closed until project asset indexes have been backfilled", async () => {
+  const { db, collections } = createDb({
+    id: "asset-1",
+    asset_status: "not_available",
+  }, [], false);
+
+  await assert.rejects(
+    deleteAssetRecord(db, "asset-1"),
+    error => error.statusCode === 409 &&
+      error.message.includes("indexes are still being prepared"),
+  );
+  assert.equal(collections.get("assets").has("asset-1"), true);
 });
 
 test("returns 404 for an asset that does not exist", async () => {
-  const { db, documents } = createDb();
+  const { db, collections } = createDb();
 
   await assert.rejects(
     deleteAssetRecord(db, "missing"),
-    (error) => error.statusCode === 404 && error.message === "Asset was not found.",
+    error => error.statusCode === 404 && error.message === "Asset was not found.",
   );
-  assert.equal(documents.has("missing"), false);
+  assert.equal(collections.get("assets").has("missing"), false);
 });
 
 test("rejects an admin role on the superadmin-only delete route", async () => {

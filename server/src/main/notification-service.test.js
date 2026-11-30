@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   createNotification,
+  createProjectNotificationIfStillEligible,
   formatNotificationId,
   getNotificationDateKey,
   upsertNotification,
@@ -75,6 +76,55 @@ test("separate successful events receive collision-free readable IDs", async () 
     eventKey, eventType: "asset-created", category: "Assets", title: "Asset added",
     message: "A chair was added", targetType: "asset", targetId: eventKey,
     recipients: ["admin-a"],
+  });
+
+  test("asset-discontinuation notification rechecks eligibility transactionally and is idempotent", async () => {
+    const db = createMemoryDb();
+    db.records.set("projects/project-1", {
+      workflowType: "admin-managed",
+      projectStatus: "ongoing",
+      ownerId: "client-1",
+      designAssetIds: ["asset-1"],
+    });
+    const payload = {
+      eventKey: "asset-discontinued:asset-1:project-1",
+      eventType: "asset-discontinued",
+      category: "Projects",
+      title: "Project asset discontinued",
+      message: "Chair discontinued",
+      targetType: "project",
+      targetId: "project-1",
+      projectId: "project-1",
+    };
+
+    const first = await createProjectNotificationIfStillEligible(
+      db,
+      "project-1",
+      "asset-1",
+      payload,
+    );
+    const retry = await createProjectNotificationIfStillEligible(
+      db,
+      "project-1",
+      "asset-1",
+      payload,
+    );
+    assert.equal(first, retry);
+    assert.equal(
+      db.records.get(`notifications/${first}/recipients/client-1`).recipientUid,
+      "client-1",
+    );
+
+    db.records.get("projects/project-1").projectStatus = "submitted";
+    assert.equal(
+      await createProjectNotificationIfStillEligible(
+        db,
+        "project-1",
+        "asset-1",
+        { ...payload, eventKey: "should-not-notify-submitted" },
+      ),
+      null,
+    );
   });
   const first = await createNotification(db, payload("asset-1"));
   const second = await createNotification(db, payload("asset-2"));

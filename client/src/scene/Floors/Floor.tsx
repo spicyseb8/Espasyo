@@ -18,7 +18,6 @@ import {
 } from "three";
 
 import {
-    Html,
     Line
 } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
@@ -29,6 +28,7 @@ import type {
 
 import useEditor
     from "../../context/editor/useEditor";
+import UnavailableAssetLabel from "../UnavailableAssetLabel";
 import type { PaintApplyTarget } from "../PaintApplyTarget";
 
 import type {
@@ -1119,26 +1119,24 @@ export default function Floor({
                 </mesh>
             )}
             {selectedMaterialUnavailable && labelAnchor && (
-                <Html
-                    center
+                <UnavailableAssetLabel
+                    onRemove={() => dispatch({
+                        type: "REMOVE_DISCONTINUED_ASSET",
+                        payload: {
+                            assetId: selectedMaterialId,
+                            target: {
+                                kind: "floor-finish",
+                                floorId: state.activeFloorId,
+                                regionId: region.id
+                            }
+                        }
+                    })}
                     position={[
                         labelAnchor.point.x,
                         floorY + 0.025,
                         labelAnchor.point.z
                     ]}
-                    style={{ pointerEvents: "none" }}
-                >
-                    <div style={{
-                        borderRadius: 4,
-                        background: "rgba(35, 40, 48, 0.86)",
-                        color: "white",
-                        font: "600 11px/1.3 sans-serif",
-                        padding: "5px 7px",
-                        whiteSpace: "nowrap"
-                    }}>
-                        Asset no longer available
-                    </div>
-                </Html>
+                />
             )}
             {paintHovered && state.activeFloorMaterialId && (
                 <mesh

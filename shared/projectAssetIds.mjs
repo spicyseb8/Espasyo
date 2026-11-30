@@ -18,6 +18,15 @@ export function collectProjectAssetIds(...serializedProjects) {
     }
   }
 
+  function collectPaintSectionFinishIds(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    for (const face of Object.values(value)) {
+      if (face && typeof face === "object" && !Array.isArray(face)) {
+        collectFinishIds(face.sectionMaterials);
+      }
+    }
+  }
+
   function visit(value) {
     if (!value || typeof value !== "object" || visited.has(value)) return;
     visited.add(value);
@@ -34,6 +43,11 @@ export function collectProjectAssetIds(...serializedProjects) {
     for (const [key, nestedValue] of Object.entries(value)) {
       if (key === "floorFinishes" || key === "wallFinishes") {
         collectFinishIds(nestedValue);
+      } else if (
+        key === "floorPaintSeparators" ||
+        key === "wallPaintSeparators"
+      ) {
+        collectPaintSectionFinishIds(nestedValue);
       } else {
         visit(nestedValue);
       }

@@ -3,6 +3,7 @@ import "./Topbar.css";
 import { ArrowLeft, ChevronDown, Download, FolderOpen, LockKeyhole, Undo2, Redo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { collectProjectAssetIds } from "../../../../shared/projectAssetIds.mjs";
 
 import useEditor from "../../context/editor/useEditor";
 import { calculateCostEstimate } from "../../engine/cost/CostEstimator";
@@ -13,6 +14,7 @@ import {
     parseProjectBudget
 } from "../../engine/cost/ProjectBudget";
 import type { CostCategory } from "../../engine/cost/CostTypes";
+import type { DiscontinuedProjectAsset } from "../../services/clientProjectWorkflow";
 import ProjectPanel from "../Workspace/panels/ProjectPanel";
 
 const CATEGORY_LABELS: Record<CostCategory, string> = {
@@ -44,13 +46,15 @@ interface Props {
     onProjectClick: () => void;
     viewOnlyTitle?: string;
     savedEstimate?: CostEstimate | null;
+    discontinuedAssets?: DiscontinuedProjectAsset[];
 }
 
 export default function Topbar({
     projectPanelOpen,
     onProjectClick,
     viewOnlyTitle = "",
-    savedEstimate = null
+    savedEstimate = null,
+    discontinuedAssets: initialDiscontinuedAssets = []
 }: Props) {
     const { state, dispatch, undo, redo, canUndo, canRedo, viewOnly } = useEditor();
 
@@ -67,6 +71,44 @@ export default function Topbar({
         if (typeof window === "undefined") return "";
         return localStorage.getItem("espasyo_project_name") || "";
     });
+    const [discontinuedAssetsUpdate, setDiscontinuedAssetsUpdate] = useState<{
+        projectId: string;
+        assets: DiscontinuedProjectAsset[];
+    } | null>(null);
+    const discontinuedAssets = discontinuedAssetsUpdate &&
+        discontinuedAssetsUpdate.projectId === routeProjectId
+        ? discontinuedAssetsUpdate.assets
+        : initialDiscontinuedAssets;
+
+    useEffect(() => {
+        const handleDiscontinuedAssetsChange = (event: Event) => {
+            const detail = (event as CustomEvent<{
+                projectId: string;
+                assets: DiscontinuedProjectAsset[];
+            }>).detail;
+            if (
+                detail &&
+                typeof detail.projectId === "string" &&
+                Array.isArray(detail.assets)
+            ) {
+                setDiscontinuedAssetsUpdate(detail);
+            }
+        };
+        window.addEventListener(
+            "espasyo-discontinued-assets-change",
+            handleDiscontinuedAssetsChange
+        );
+        return () => window.removeEventListener(
+            "espasyo-discontinued-assets-change",
+            handleDiscontinuedAssetsChange
+        );
+    }, []);
+
+    const activeDiscontinuedAssets = useMemo(() => {
+        if (state.workflowType !== "admin-managed") return [];
+        const currentAssetIds = new Set(collectProjectAssetIds(state));
+        return discontinuedAssets.filter(asset => currentAssetIds.has(asset.assetId));
+    }, [discontinuedAssets, state]);
 
     useEffect(() => {
         const handleProjectNameChange = (event: Event) => {
@@ -266,6 +308,11 @@ export default function Topbar({
                             className={open ? "cost-chevron open" : "cost-chevron"}
                         />
                     </button>
+                    {activeDiscontinuedAssets.length > 0 && (
+                        <span className="estimate-discontinued-note" role="status">
+                            Estimate incomplete: discontinued item
+                        </span>
+                    )}
 
                     {open && (
                         <div className="cost-estimator-dropdown">

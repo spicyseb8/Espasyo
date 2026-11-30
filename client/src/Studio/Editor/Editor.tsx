@@ -43,6 +43,7 @@ import useEditorGuide from "./InstructionModal/useEditorGuide";
 import useEditor from "../../context/editor/useEditor";
 import type { CostEstimate } from "../../engine/cost/CostTypes";
 import type { ClientProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
+import type { DiscontinuedProjectAsset } from "../../services/clientProjectWorkflow";
 
 type WorkspaceTabPanel = Exclude<WorkspacePanel, "project" | null>;
 
@@ -60,6 +61,7 @@ interface Props {
     useSharedHeader?: boolean;
     savedEstimate?: CostEstimate | null;
     assetResolution?: ClientProjectAssetResolution;
+    discontinuedAssets?: DiscontinuedProjectAsset[];
     guideUserId?: string;
     autoOpenGuide?: boolean;
 }
@@ -70,6 +72,7 @@ export default function Editor({
     useSharedHeader = false,
     savedEstimate,
     assetResolution,
+    discontinuedAssets,
     guideUserId,
     autoOpenGuide = false,
 }: Props) {
@@ -218,6 +221,7 @@ export default function Editor({
                         }
                         viewOnlyTitle={viewOnlyTitle}
                         savedEstimate={savedEstimate}
+                        discontinuedAssets={discontinuedAssets}
                     />
                 ) : (
                     <header className="view-only-header">

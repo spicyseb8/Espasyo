@@ -699,6 +699,7 @@ function LoadProjectContent({
                 useSharedHeader
                 savedEstimate={savedEstimate}
                 assetResolution={assetResolution}
+                discontinuedAssets={workflow?.discontinuedAssets ?? []}
                 guideUserId={auth.currentUser?.uid}
                 autoOpenGuide={Boolean(workflow?.accessAcknowledged)}
             />

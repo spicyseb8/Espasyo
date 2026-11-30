@@ -1,4 +1,4 @@
-import { Html } from "@react-three/drei";
+import UnavailableAssetLabel from "./UnavailableAssetLabel";
 
 interface UnavailableAssetPlaceholderProps {
     position: { x: number; y: number; z: number };
@@ -7,6 +7,7 @@ interface UnavailableAssetPlaceholderProps {
     height: number;
     rotationY?: number;
     itemId: string;
+    onRemove?: () => void;
 }
 
 function dimension(value: number): number {
@@ -19,7 +20,8 @@ export default function UnavailableAssetPlaceholder({
     depth,
     height,
     rotationY = 0,
-    itemId
+    itemId,
+    onRemove
 }: UnavailableAssetPlaceholderProps) {
     const safeWidth = dimension(width);
     const safeDepth = dimension(depth);
@@ -40,20 +42,10 @@ export default function UnavailableAssetPlaceholder({
                     opacity={0.78}
                 />
             </mesh>
-            <Html center distanceFactor={8} style={{ pointerEvents: "none" }}>
-                <div style={{
-                    width: 140,
-                    padding: "5px 7px",
-                    borderRadius: 4,
-                    background: "rgba(35, 40, 48, 0.86)",
-                    color: "white",
-                    font: "600 11px/1.3 sans-serif",
-                    textAlign: "center",
-                    whiteSpace: "normal"
-                }}>
-                    Asset no longer available
-                </div>
-            </Html>
+            <UnavailableAssetLabel
+                distanceFactor={8}
+                onRemove={onRemove}
+            />
         </group>
     );
 }

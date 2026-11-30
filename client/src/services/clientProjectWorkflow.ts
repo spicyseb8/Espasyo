@@ -13,6 +13,14 @@ export interface DeadlineExtensionRequest {
     handledBy?: string | null;
 }
 
+export interface DiscontinuedProjectAsset {
+    assetId: string;
+    name: string;
+    category: string | null;
+    assetType: string | null;
+    structural: boolean;
+}
+
 export interface ClientProjectWorkflow {
     projectId: string;
     projectName: string;
@@ -30,6 +38,7 @@ export interface ClientProjectWorkflow {
     approvedAt: string | null;
     accessAcknowledged: boolean;
     submissionAgreementAcknowledged: boolean;
+    discontinuedAssets?: DiscontinuedProjectAsset[];
 }
 
 export interface ProjectActivity {

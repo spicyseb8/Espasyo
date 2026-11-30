@@ -2,6 +2,7 @@ import {
     useCallback,
     useEffect,
     useLayoutEffect,
+    useMemo,
     useRef,
     useState,
     type ReactNode
@@ -47,6 +48,7 @@ import {
 } from "../../../services/projectSerializer";
 
 import { ProjectApiError, projectApi } from "../../../services/projectApi";
+import { collectProjectAssetIds } from "../../../../../shared/projectAssetIds.mjs";
 import {
     acknowledgeSubmissionAgreement,
     getClientProjectActivity,
@@ -54,6 +56,7 @@ import {
     requestDeadlineExtension,
     submitClientProject,
     type DeadlineExtensionRequest,
+    type DiscontinuedProjectAsset,
     type ProjectActivity
 } from "../../../services/clientProjectWorkflow";
 import {
@@ -441,6 +444,8 @@ export default function ProjectPanel({ open }: Props) {
     const saveHandlerRef = useRef<() => Promise<boolean>>(async () => false);
     const saveErrorRef = useRef("");
     const [projectStatus, setProjectStatus] = useState<string>("available");
+    const [discontinuedAssets, setDiscontinuedAssets] =
+        useState<DiscontinuedProjectAsset[]>([]);
     const [revisionFeedback, setRevisionFeedback] = useState<string | null>(null);
     const [deadline, setDeadline] = useState<string | null>(null);
     const [deadlineExtensionRequest, setDeadlineExtensionRequest] =
@@ -456,6 +461,16 @@ export default function ProjectPanel({ open }: Props) {
     const [publicConsentChecked, setPublicConsentChecked] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [submissionError, setSubmissionError] = useState("");
+
+    const updateDiscontinuedAssets = useCallback((
+        assets: DiscontinuedProjectAsset[]
+    ) => {
+        setDiscontinuedAssets(assets);
+        window.dispatchEvent(new CustomEvent(
+            "espasyo-discontinued-assets-change",
+            { detail: { projectId: routeProjectId ?? "", assets } }
+        ));
+    }, [routeProjectId]);
 
     // Unsaved-change tracking
     const [savedThisSession, setSavedThisSession] = useState(false);
@@ -522,6 +537,7 @@ export default function ProjectPanel({ open }: Props) {
                     const workflow = await getClientProjectWorkflow(routeProjectId);
                     if (!active) return;
                     setProjectStatus(workflow.projectStatus);
+                    updateDiscontinuedAssets(workflow.discontinuedAssets ?? []);
                     setRevisionFeedback(workflow.revisionFeedback);
                     setDeadline(workflow.deadline);
                     setDeadlineExtensionRequest(workflow.deadlineExtensionRequest ?? null);
@@ -568,7 +584,7 @@ export default function ProjectPanel({ open }: Props) {
             unsubscribe();
             window.clearInterval(timer);
         };
-    }, [routeProjectId, dispatch]);
+    }, [routeProjectId, dispatch, updateDiscontinuedAssets]);
 
     //==================================================
     // LOAD EXISTING PROJECT OR DRAFT
@@ -635,6 +651,7 @@ export default function ProjectPanel({ open }: Props) {
                         try {
                             const workflow = await getClientProjectWorkflow(existingProjectId);
                             setProjectStatus(workflow.projectStatus);
+                            updateDiscontinuedAssets(workflow.discontinuedAssets ?? []);
                             setRevisionFeedback(workflow.revisionFeedback);
                             setDeadline(workflow.deadline);
                             setDeadlineExtensionRequest(workflow.deadlineExtensionRequest ?? null);
@@ -729,7 +746,8 @@ export default function ProjectPanel({ open }: Props) {
     }, [
         routeProjectId,
         draftId,
-        dispatch
+        dispatch,
+        updateDiscontinuedAssets
     ]);
 
     //==================================================
@@ -1326,6 +1344,19 @@ export default function ProjectPanel({ open }: Props) {
     //==================================================
 
     const isManagedProject = state.workflowType === "admin-managed";
+    const currentProjectAssetIds = useMemo(
+        () => new Set(collectProjectAssetIds(state)),
+        [state]
+    );
+    const activeDiscontinuedAssets = isManagedProject &&
+        ["ongoing", "revision-requested"].includes(projectStatus)
+        ? discontinuedAssets.filter(asset => currentProjectAssetIds.has(asset.assetId))
+        : [];
+    const discontinuedAssetMessage = activeDiscontinuedAssets.length > 0
+        ? `These design assets are no longer available: ${activeDiscontinuedAssets
+            .map(asset => `${asset.name} (${asset.assetId})`)
+            .join(", ")}. Replace or remove them before submitting.`
+        : "";
 
     // Has this design been saved at least once?
     const hasSavedDesign =
@@ -1361,16 +1392,18 @@ export default function ProjectPanel({ open }: Props) {
         !projectLocked &&
         !saving &&
         hasSavedDesign &&
-        !hasUnsavedChanges;
+        !hasUnsavedChanges &&
+        activeDiscontinuedAssets.length === 0;
 
-    const submitHint =
+    const submitHint = discontinuedAssetMessage || (
         projectLocked || saving
             ? ""
             : !hasSavedDesign
                 ? "Save your design first to unlock submission."
                 : hasUnsavedChanges
                     ? "Save your latest changes before submitting."
-                    : "";
+                    : ""
+    );
 
     //==================================================
     // RENDER
@@ -1403,6 +1436,43 @@ export default function ProjectPanel({ open }: Props) {
                             <span className="project-panel-deadline-badge">Passed</span>
                         )}
                     </div>
+
+                    {!viewOnly &&
+                        isManagedProject &&
+                        isExistingProject &&
+                        ["ongoing", "revision-requested"].includes(projectStatus) &&
+                        activeDiscontinuedAssets.length > 0 && (
+                            <section
+                                className="project-panel-discontinued-assets"
+                                role="alert"
+                                aria-label="Discontinued project assets"
+                            >
+                                <strong>Discontinued items need attention</strong>
+                                <ul>
+                                    {activeDiscontinuedAssets.map(asset => (
+                                        <li key={asset.assetId}>
+                                            <span>{asset.name}</span>
+                                            {asset.structural ? (
+                                                <span className="project-panel-discontinued-guidance">
+                                                    Ask your designer to update this item.
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    type="button"
+                                                    className="project-panel-discontinued-remove"
+                                                    onClick={() => dispatch({
+                                                        type: "REMOVE_DISCONTINUED_ASSET",
+                                                        payload: { assetId: asset.assetId }
+                                                    })}
+                                                >
+                                                    Remove
+                                                </button>
+                                            )}
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
 
                     {!viewOnly &&
                         projectLocked &&

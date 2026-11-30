@@ -11,6 +11,7 @@ import {
 import { createFurniturePreviewRenderer } from "../assets/render-furniture-preview.js";
 import { buildAssetUpdate } from "./asset-update.js";
 import { deleteAssetRecord } from "./asset-deletion.js";
+import { notifyProjectsOfDiscontinuedAsset } from "./asset-discontinuation-notifications.js";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids } from "./notification-service.js";
 
@@ -708,6 +709,14 @@ router.delete(
 
     try {
       const asset = await deleteAssetRecord(adminDb, assetId);
+      try {
+        await notifyProjectsOfDiscontinuedAsset(adminDb, { ...asset, assetId });
+      } catch (notificationError) {
+        console.error(
+          `Asset ${assetId} was deleted, but discontinuation notifications could not be completed:`,
+          notificationError,
+        );
+      }
       const storageFields = [
         "storage_path",
         "model_path",

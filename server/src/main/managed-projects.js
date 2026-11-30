@@ -7,6 +7,7 @@ import {
   adminDb,
   adminStorage,
 } from "../firebase-admin.js";
+import { collectProjectAssetIds } from "../../../shared/projectAssetIds.mjs";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids, upsertNotification } from "./notification-service.js";
 import {
@@ -59,6 +60,10 @@ import {
   findExistingSubmission,
   withSubmissionAssetSnapshot,
 } from "./submission-asset-snapshot.js";
+import {
+  assertProjectAssetsAvailable,
+} from "./project-asset-availability.js";
+import { coordinateProjectAssetUsage } from "./project-asset-usage.js";
 import {
   createPublicGalleryResponse,
   createPublicGalleryItems,
@@ -883,6 +888,11 @@ async function publishDraft(req, res) {
       projectId: reservedId,
     };
     const finalJson = validateStructure(publishedData, reservedId, ownerId, projectName);
+    await assertProjectAssetsAvailable({
+      db: adminDb,
+      structureData: publishedData,
+    });
+    const publishedStructureAssetIds = collectProjectAssetIds(publishedData);
     uploadedPath = `projects/${ownerId}/${reservedId}/published-r${revision}-${randomUUID()}.json`;
     await uploadJson(uploadedPath, finalJson);
     const destinationReference = adminDb.collection(PROJECTS).doc(reservedId);
@@ -935,6 +945,16 @@ async function publishDraft(req, res) {
       if (hasProjectIdCollision(destinationSnapshot, projectAssignmentSnapshot)) {
         throw httpError(409, "The generated project ID is already in use.");
       }
+      await assertProjectAssetsAvailable({
+        db: adminDb,
+        transaction,
+        structureData: publishedData,
+      });
+      await coordinateProjectAssetUsage(
+        transaction,
+        adminDb,
+        publishedStructureAssetIds,
+      );
       const timestamp = FieldValue.serverTimestamp();
       const projectRecord = createPublishedFloorPlanRecord({
         projectId: reservedId,
@@ -947,6 +967,8 @@ async function publishDraft(req, res) {
         creatorName: req.adminUser.name,
         timestamp,
       });
+      projectRecord.publishedStructureAssetIds = publishedStructureAssetIds;
+      projectRecord.designAssetIds = publishedStructureAssetIds;
       commitPublishedFloorPlan(transaction, {
         projectReference: destinationReference,
         draftAssignmentReference,
@@ -1044,6 +1066,22 @@ async function saveProjectStructure(req, res) {
       blueprint: null,
     };
     const json = validateStructure(managedData, projectId, ownerId, projectName);
+    const initialInteriorPath = getInteriorStoragePath(existing, ownerId, projectId);
+    const currentInteriorData = published && initialInteriorPath
+      ? await loadJson(initialInteriorPath)
+      : {};
+    const publishedStructureAssetIds = published
+      ? collectProjectAssetIds(managedData)
+      : null;
+    const designAssetIds = published
+      ? collectProjectAssetIds(currentInteriorData, managedData)
+      : null;
+    if (published) {
+      await assertProjectAssetsAvailable({
+        db: adminDb,
+        structureData: managedData,
+      });
+    }
     const storagePath = `projects/${ownerId}/${projectId}/${published ? "published" : "draft"}-r${revision}-${randomUUID()}.json`;
     uploadedPath = storagePath;
     await uploadJson(storagePath, json);
@@ -1068,8 +1106,26 @@ async function saveProjectStructure(req, res) {
       if (!isProjectStructureSnapshotCurrent(existing, current)) {
         throw httpError(409, "The project changed during save. Reload before trying again.");
       }
+      if (
+        published &&
+        getInteriorStoragePath(current, ownerId, projectId) !== initialInteriorPath
+      ) {
+        throw httpError(409, "The client design changed during publication. Reload before trying again.");
+      }
       if (!canContinueAdminStructureSave(existing, current)) {
         throw httpError(409, "The project lifecycle changed during save. Reload before trying again.");
+      }
+      if (published) {
+        await assertProjectAssetsAvailable({
+          db: adminDb,
+          transaction,
+          structureData: managedData,
+        });
+        await coordinateProjectAssetUsage(
+          transaction,
+          adminDb,
+          publishedStructureAssetIds ?? [],
+        );
       }
 
       const wasPublished = current.structuralStatus === "published"
@@ -1100,6 +1156,8 @@ async function saveProjectStructure(req, res) {
           jsonPath: storagePath,
           jsonUrl: FieldValue.delete(),
           publishedStructuralRevision: revision,
+          publishedStructureAssetIds,
+          designAssetIds,
           clientDesignStarted: typeof current.clientDesignStarted === "boolean"
             ? current.clientDesignStarted
             : false,
@@ -1217,6 +1275,13 @@ async function saveClientInterior(req, res) {
     }
     const lockReason = getClientEditLockReason(initial, getPhilippineDateTimeKey());
     if (lockReason) throw httpError(409, lockReason);
+    const publishedStructureAssetIds = Array.isArray(initial.publishedStructureAssetIds)
+      ? initial.publishedStructureAssetIds.filter(id => typeof id === "string")
+      : [];
+    const designAssetIds = [...new Set([
+      ...collectProjectAssetIds(interiorData),
+      ...publishedStructureAssetIds,
+    ])];
 
     const versionNumber = (Number.isSafeInteger(initial.currentDesignVersionNumber)
       ? initial.currentDesignVersionNumber
@@ -1247,7 +1312,10 @@ async function saveClientInterior(req, res) {
         (current.currentDesignVersionId ?? null) !==
           (initial.currentDesignVersionId ?? null) ||
         (current.currentDesignVersionNumber ?? 0) !==
-          (initial.currentDesignVersionNumber ?? 0)
+          (initial.currentDesignVersionNumber ?? 0) ||
+        (current.publishedStructuralRevision ?? null) !==
+          (initial.publishedStructuralRevision ?? null) ||
+        (current.jsonPath ?? null) !== (initial.jsonPath ?? null)
       ) {
         throw httpError(409, "A newer design version was saved. Reload the project before saving again.");
       }
@@ -1260,6 +1328,7 @@ async function saveClientInterior(req, res) {
         interiorJsonUrl: FieldValue.delete(),
         currentDesignVersionId: versionId,
         currentDesignVersionNumber: versionNumber,
+        designAssetIds,
         projectStatus: "ongoing",
         updatedAt: FieldValue.serverTimestamp(),
       };
@@ -1336,13 +1405,19 @@ async function getClientProjectWorkflow(req, res) {
     if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
     const project = projectSnapshot.data();
     assertAssignedClient(project, assignmentSnapshot, projectId, ownerId);
+    const projectStatus = getProjectStatus(project);
     const submissionAgreement = project.submissionAgreement;
+    const discontinuedAssets = await getClientDiscontinuedAssets(
+      projectId,
+      project,
+      projectStatus,
+    );
     return res.json({
       success: true,
       workflow: {
         projectId,
         projectName: project.projectName,
-        projectStatus: getProjectStatus(project),
+        projectStatus,
         deadline: project.deadline ?? null,
         deadlineExtensionRequest: mapDeadlineExtensionRequest(project.deadlineExtensionRequest),
         currentDesignVersionId: project.currentDesignVersionId ?? null,
@@ -1363,11 +1438,44 @@ async function getClientProjectWorkflow(req, res) {
             "project-submission",
             SUBMISSION_AGREEMENT_VERSION,
         ),
+        discontinuedAssets,
       },
     });
   } catch (error) {
     return sendFailure(res, error, "Unable to load project workflow.");
   }
+}
+
+async function getClientDiscontinuedAssets(projectId, project, projectStatus) {
+  if (
+    project.workflowType !== "admin-managed" ||
+    !["ongoing", "revision-requested"].includes(projectStatus)
+  ) {
+    return [];
+  }
+  const designAssetIds = Array.isArray(project.designAssetIds)
+    ? project.designAssetIds.filter(id => typeof id === "string")
+    : [];
+  const structureAssetIds = new Set(
+    Array.isArray(project.publishedStructureAssetIds)
+      ? project.publishedStructureAssetIds.filter(id => typeof id === "string")
+      : [],
+  );
+  const ids = [...new Set(designAssetIds)];
+  const records = await Promise.all(ids.map(async assetId => {
+    const assetSnapshot = await adminDb.collection("assets").doc(assetId).get();
+    if (assetSnapshot.exists) return null;
+    const tombstoneSnapshot = await adminDb.collection("discontinued_assets").doc(assetId).get();
+    const tombstone = tombstoneSnapshot.exists ? tombstoneSnapshot.data() ?? {} : {};
+    return {
+      assetId,
+      name: normalizedString(tombstone.name) || assetId,
+      category: tombstone.category ?? null,
+      assetType: tombstone.asset_type ?? null,
+      structural: structureAssetIds.has(assetId),
+    };
+  }));
+  return records.filter(Boolean);
 }
 
 async function requestProjectDeadlineExtension(req, res) {
@@ -2254,6 +2362,11 @@ async function submitClientProject(req, res) {
     ) {
       throw httpError(409, "The published project structure does not match its current revision.");
     }
+    await assertProjectAssetsAvailable({
+      db: adminDb,
+      interiorData: submittedData,
+      structureData,
+    });
 
     const versionId = initial.currentDesignVersionId ?? `legacy-${randomUUID()}`;
     const versionNumber = Number.isSafeInteger(initial.currentDesignVersionNumber)

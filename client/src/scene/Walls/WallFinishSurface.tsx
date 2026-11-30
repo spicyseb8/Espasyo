@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import { Html } from "@react-three/drei";
 import { ExtrudeGeometry, MeshStandardMaterial, RepeatWrapping, Shape, Texture, Vector3 } from "three";
 import type { WallPiece } from "../../engine/walls/WallPiece";
 import type { Material } from "../../engine/materials/MaterialTypes";
@@ -18,8 +17,14 @@ import {
     getFloorPatternCellSize,
     isFloorPattern
 } from "../../../../shared/flooring/patterns";
-import type { WallFinishSide } from "../../engine/walls/WallFinishUtils";
+import {
+    getWallFinishSideKey,
+    WALL_SIDE_FINISH_BUCKET,
+    type WallFinishSide
+} from "../../engine/walls/WallFinishUtils";
 import { useProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
+import useEditor from "../../context/editor/useEditor";
+import UnavailableAssetLabel from "../UnavailableAssetLabel";
 
 interface Props {
     piece: WallPiece;
@@ -30,6 +35,7 @@ const FINISH_THICKNESS = 0.004;
 const FINISH_GAP = 0.002;
 
 export default function WallFinishSurface({ piece, finish }: Props) {
+    const { state, dispatch } = useEditor();
     const assetResolution = useProjectAssetResolution();
     const snapshotEntry = assetResolution.mode === "live"
         ? undefined
@@ -272,6 +278,53 @@ export default function WallFinishSurface({ piece, finish }: Props) {
         });
     }, [activeMaterial, texture]);
 
+    const sideFinishKey = getWallFinishSideKey(finish.wallId, finish.side);
+    const wallFinishEntries = Object.entries(state.wallFinishes);
+    const globalBaseRegionId =
+        state.wallFinishes[WALL_SIDE_FINISH_BUCKET]?.[sideFinishKey] ===
+        finish.materialId
+            ? WALL_SIDE_FINISH_BUCKET
+            : null;
+    const matchingSideRegions = wallFinishEntries.filter(
+        ([regionId, assignments]) =>
+            regionId !== WALL_SIDE_FINISH_BUCKET &&
+            assignments[sideFinishKey] === finish.materialId
+    );
+    const matchingLegacyRegions = wallFinishEntries.filter(
+        ([regionId, assignments]) =>
+            regionId !== WALL_SIDE_FINISH_BUCKET &&
+            assignments[finish.wallId] === finish.materialId
+    );
+    const baseRegionId = finish.section
+        ? globalBaseRegionId ??
+            matchingSideRegions[matchingSideRegions.length - 1]?.[0] ??
+            matchingLegacyRegions[matchingLegacyRegions.length - 1]?.[0] ??
+            null
+        : null;
+
+    const removeUnavailableFinish = () => dispatch({
+        type: "REMOVE_DISCONTINUED_ASSET",
+        payload: {
+            assetId: finish.materialId,
+            target: finish.section
+                ? {
+                    kind: "wall-section-finish",
+                    floorId: state.activeFloorId,
+                    wallId: finish.wallId,
+                    side: finish.side,
+                    sectionId: finish.section.id,
+                    baseRegionId
+                }
+                : {
+                    kind: "wall-finish",
+                    floorId: state.activeFloorId,
+                    regionId: finish.regionId,
+                    wallId: finish.wallId,
+                    side: finish.side
+                }
+        }
+    });
+
     useEffect(() => {
         return () => {
             finishMaterial.dispose();
@@ -282,18 +335,10 @@ export default function WallFinishSurface({ piece, finish }: Props) {
         return (
             <>
                 {!activeMaterial && (
-                    <Html center position={[position.x, position.y + piece.height / 2, position.z]}>
-                        <div style={{
-                            borderRadius: 4,
-                            background: "rgba(35, 40, 48, 0.86)",
-                            color: "white",
-                            font: "600 11px/1.3 sans-serif",
-                            padding: "5px 7px",
-                            whiteSpace: "nowrap"
-                        }}>
-                            Asset no longer available
-                        </div>
-                    </Html>
+                    <UnavailableAssetLabel
+                        position={[position.x, position.y + piece.height / 2, position.z]}
+                        onRemove={removeUnavailableFinish}
+                    />
                 )}
                 <mesh
                     geometry={archGeometry}
@@ -312,18 +357,10 @@ export default function WallFinishSurface({ piece, finish }: Props) {
     return (
         <>
             {!activeMaterial && (
-                <Html center position={[position.x, position.y + piece.height / 2, position.z]}>
-                    <div style={{
-                        borderRadius: 4,
-                        background: "rgba(35, 40, 48, 0.86)",
-                        color: "white",
-                        font: "600 11px/1.3 sans-serif",
-                        padding: "5px 7px",
-                        whiteSpace: "nowrap"
-                    }}>
-                        Asset no longer available
-                    </div>
-                </Html>
+                <UnavailableAssetLabel
+                    position={[position.x, position.y + piece.height / 2, position.z]}
+                    onRemove={removeUnavailableFinish}
+                />
             )}
             <mesh
                 position={position}

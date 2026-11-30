@@ -16,6 +16,32 @@
         { "fieldPath": "read", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "projects",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "workflowType", "order": "ASCENDING" },
+        { "fieldPath": "projectStatus", "order": "ASCENDING" },
+        { "fieldPath": "designAssetIds", "arrayConfig": "CONTAINS" }
+      ]
+    },
+    {
+      "collectionGroup": "projects",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "workflowType", "order": "ASCENDING" },
+        { "fieldPath": "projectStatus", "order": "ASCENDING" },
+        { "fieldPath": "publishedStructureAssetIds", "arrayConfig": "CONTAINS" }
+      ]
+    },
+    {
+      "collectionGroup": "projects",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "workflowType", "order": "ASCENDING" },
+        { "fieldPath": "structuralStatus", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

@@ -15,6 +15,31 @@ import type {
     WallPaintSeparatorOrientation
 } from "../../../../shared/wallPaintSeparators";
 
+export type DiscontinuedAssetRemovalTarget =
+    | { kind: "furniture"; floorId: string; itemId: string; }
+    | { kind: "floor-finish"; floorId: string; regionId: string; }
+    | {
+        kind: "floor-section-finish";
+        floorId: string;
+        regionId: string;
+        sectionId: string;
+    }
+    | {
+        kind: "wall-finish";
+        floorId: string;
+        regionId: string;
+        wallId: string;
+        side: 1 | -1;
+    }
+    | {
+        kind: "wall-section-finish";
+        floorId: string;
+        wallId: string;
+        side: 1 | -1;
+        sectionId: string;
+        baseRegionId: string | null;
+    };
+
 export type EditorAction =
     | { type: "SET_PROJECT_LOCKED"; payload: boolean; }
     | { type: "SWITCH_FLOOR"; payload: string; }
@@ -77,6 +102,13 @@ export type EditorAction =
     | { type: "ADD_FURNITURE"; payload: Furniture; }
     | { type: "UPDATE_FURNITURE"; payload: { id: string; changes: Partial<Furniture>; }; }
     | { type: "REMOVE_FURNITURE"; payload: string; }
+    | {
+        type: "REMOVE_DISCONTINUED_ASSET";
+        payload: {
+            assetId: string;
+            target?: DiscontinuedAssetRemovalTarget;
+        };
+    }
     | { type: "ADD_OPENING"; payload: Opening; }
     | { type: "SET_OPENING_WIDTH"; payload: number; }
     | { type: "SET_OPENING_HEIGHT"; payload: number; }

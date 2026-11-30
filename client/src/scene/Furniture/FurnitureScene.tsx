@@ -101,7 +101,8 @@ function FurnitureItem({
 }: FurnitureItemProps) {
 
     const {
-        state
+        state,
+        dispatch
     } = useEditor();
 
 
@@ -169,6 +170,17 @@ function FurnitureItem({
                 width={width}
                 depth={depth}
                 height={height}
+                onRemove={() => dispatch({
+                    type: "REMOVE_DISCONTINUED_ASSET",
+                    payload: {
+                        assetId,
+                        target: {
+                            kind: "furniture",
+                            floorId: state.activeFloorId,
+                            itemId: id
+                        }
+                    }
+                })}
             />
         );
     }

@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { collectProjectAssetIds } from "../../../shared/projectAssetIds.mjs";
+import { assertProjectAssetsAvailable } from "./project-asset-availability.js";
 
 const STORAGE_REFERENCE_FIELDS = [
   "storage_path",
@@ -167,6 +168,13 @@ export async function withSubmissionAssetSnapshot(
   const manifestPath = `${submissionRoot}.assets.json`;
 
   try {
+    if (!skipMissingAssetRecords) {
+      await assertProjectAssetsAvailable({
+        db,
+        interiorData,
+        structureData,
+      });
+    }
     const assetIds = collectProjectAssetIds(interiorData, structureData);
     const manifestAssets = [];
 
@@ -184,6 +192,11 @@ export async function withSubmissionAssetSnapshot(
 
       if (!assetSnapshot.exists) {
         if (skipMissingAssetRecords) continue;
+        await assertProjectAssetsAvailable({
+          db,
+          interiorData,
+          structureData,
+        });
         throw assetError(assetId, "", "the asset record is missing");
       }
 
