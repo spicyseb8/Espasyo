@@ -2683,7 +2683,7 @@ export default function AdminStructuralEditor() {
             );
             if (draftId) {
                 if (published) {
-                    const result = await publishManagedFloorPlanDraft({
+                    await publishManagedFloorPlanDraft({
                         draftId,
                         projectName,
                         deadline: deadlineToSave,
@@ -2698,11 +2698,8 @@ export default function AdminStructuralEditor() {
                     } catch (error) {
                         console.error("Published project but could not remove its prior browser draft.", error);
                     }
-                    navigate(`/projects/edit/${encodeURIComponent(result.projectId)}`, {
-                        replace: true,
-                        state: { ownerName }
-                    });
                     setStatus("Project published successfully.");
+                    navigate("/?tab=projects", { replace: true });
                     return;
                 }
 
@@ -2765,6 +2762,10 @@ export default function AdminStructuralEditor() {
             });
             if (published) setIsPublished(true);
             setStatus(published ? "Project published successfully." : "Draft saved successfully.");
+            if (published) {
+                navigate("/?tab=projects", { replace: true });
+                return;
+            }
             if (exitAfterSave) completeGuardedExit();
         } catch (error) {
             const message = error instanceof Error ? error.message : "Unable to save project.";

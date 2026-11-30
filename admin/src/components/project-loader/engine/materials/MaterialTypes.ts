@@ -15,7 +15,13 @@ export interface Material {
     // Cost per square meter
     pricePerSquareMeter: number;
 
+    pricePerLiter?: number;
+
     pricePerPiece?: number;
+
+    priceConfigured?: boolean;
+
+    sourceCategory?: string;
 
     length?: number;
 

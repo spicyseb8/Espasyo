@@ -12,7 +12,8 @@ test("floor-plan publishing uses a date-only deadline with suggested time period
     assert.match(source, /DEADLINE_PRESETS = \[7, 30, 60\]/);
     assert.match(source, /Required before the project can be published to the client\./);
     assert.match(source, /Due by 11:59 PM Philippine time\./);
-    assert.match(source, /event\.target\.value \? `\$\{event\.target\.value\}T23:59` : ""/);
+    assert.match(source, /const nextDate = event\.target\.value;/);
+    assert.match(source, /setDeadline\(nextDate \? `\$\{nextDate\}T23:59` : ""\)/);
     assert.match(source, /setDeadline\(`\$\{presetDate\}T23:59`\)/);
     assert.match(source, /Choose a valid project deadline after today before publishing/);
     assert.match(source, /deadline,/);
@@ -27,7 +28,7 @@ test("draft saves carry a selected deadline and published projects display it", 
         new URL("../../services/assets/projectStructureService.ts", import.meta.url),
         "utf8"
     );
-    assert.match(editor, /revision: nextRevision,\s*\.\.\.\(deadline \? \{ deadline \} : \{\}\)/);
+    assert.match(editor, /revision: nextRevision,\s*\.\.\.\(deadlineToSave \? \{ deadline: deadlineToSave \} : \{\}\)/);
     assert.match(editor, /Deadline: \{formatEditorDeadline\(deadline\)\} \(11:59 PM Philippine time\)/);
     assert.match(service, /\.\.\.\(input\.deadline \? \{ deadline: input\.deadline \} : \{\}\)/);
 });

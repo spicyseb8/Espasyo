@@ -156,6 +156,9 @@ const getCategoryLabel = (value: string) =>
     ...FURNITURE_LEGACY_CATEGORIES,
   ].find(([option]) => option === value)?.[1] ?? value;
 
+const isSharedWithWalls = (asset: Asset) =>
+  asset.sharedOnWalls === true || asset.shareWithWalls === true;
+
 async function getAssetsByType(type: AssetType): Promise<Asset[]> {
   if (type === "furniture") return getFurnitureAssets();
   if (type === "wall") return getWallAssets();
@@ -492,7 +495,7 @@ export default function AssetLibrary({
     );
 
     setEditStatus(asset.asset_status ?? "available");
-    setEditShareWithWalls(asset.shareWithWalls === true);
+    setEditShareWithWalls(isSharedWithWalls(asset));
   };
 
   const handleSelectAsset = (asset: Asset) => {
@@ -614,7 +617,7 @@ export default function AssetLibrary({
       editPrice !== getPriceInputValue(selectedAsset) ||
       editStatus !== (selectedAsset.asset_status ?? "available") ||
       (selectedAsset.asset_type === "floor" &&
-        editShareWithWalls !== (selectedAsset.shareWithWalls === true)) ||
+        editShareWithWalls !== isSharedWithWalls(selectedAsset)) ||
       (hasPhysicalTexture &&
         (!isSameSize(editLength, selectedAsset.length) ||
           !isSameSize(editWidth, selectedAsset.width))) ||
@@ -704,7 +707,7 @@ export default function AssetLibrary({
         name: trimmedName,
         category: editCategory,
         ...(selectedAsset.asset_type === "floor"
-          ? { shareWithWalls: editShareWithWalls }
+          ? { sharedOnWalls: editShareWithWalls }
           : {}),
         ...(selectedAsset.asset_type === "floor"
           ? { pricePerPiece: numericPrice }
@@ -724,7 +727,7 @@ export default function AssetLibrary({
       let cacheWarning = false;
       if (
         selectedAsset.asset_type === "floor" &&
-        selectedAsset.shareWithWalls !== editShareWithWalls
+        isSharedWithWalls(selectedAsset) !== editShareWithWalls
       ) {
         try {
           await refreshWallMaterials();
@@ -752,7 +755,10 @@ export default function AssetLibrary({
         category: editCategory,
         asset_status: editStatus,
         ...(selectedAsset.asset_type === "floor"
-          ? { shareWithWalls: editShareWithWalls }
+          ? {
+              sharedOnWalls: editShareWithWalls,
+              shareWithWalls: editShareWithWalls,
+            }
           : {}),
         ...(selectedAsset.asset_type === "floor"
           ? { pricePerPiece: numericPrice }
@@ -1085,6 +1091,11 @@ export default function AssetLibrary({
                     {asset.asset_status === "not_available" && (
                       <span className="absolute left-3 top-3 z-10">
                         <StatusPill status={asset.asset_status} />
+                      </span>
+                    )}
+                    {asset.asset_type === "floor" && isSharedWithWalls(asset) && (
+                      <span className="absolute right-3 top-3 z-10 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800">
+                        Shared with Walls
                       </span>
                     )}
                     <AssetCard
@@ -1444,6 +1455,46 @@ export default function AssetLibrary({
                       </FormSection>
                     )}
 
+                    {selectedAsset.asset_type === "floor" && (
+                      <FormSection title="Shared with Walls">
+                        <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
+                          <div>
+                            <p className="text-sm font-medium">
+                              {editShareWithWalls
+                                ? "Shared with Walls"
+                                : "Not shared with Walls"}
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Make this same floor asset available as a wall texture.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label="Share floor asset with walls"
+                            aria-checked={editShareWithWalls}
+                            disabled={!canManageAssets || saving}
+                            onClick={() =>
+                              setEditShareWithWalls((current) => !current)
+                            }
+                            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+                              editShareWithWalls
+                                ? "bg-emerald-600"
+                                : "bg-gray-500"
+                            }`}
+                          >
+                            <span
+                              className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
+                                editShareWithWalls
+                                  ? "translate-x-5"
+                                  : "translate-x-0"
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </FormSection>
+                    )}
+
                     <FormSection title="Availability">
                       <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
                         <div>
@@ -1483,25 +1534,6 @@ export default function AssetLibrary({
                           />
                         </button>
                       </div>
-
-                      {selectedAsset.asset_type === "floor" && (
-                        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-4 text-sm">
-                          <input
-                            type="checkbox"
-                            checked={editShareWithWalls}
-                            onChange={(event) =>
-                              setEditShareWithWalls(event.target.checked)
-                            }
-                            className="mt-0.5 size-4 accent-primary"
-                          />
-                          <span>
-                            <span className="font-medium">Share with walls</span>
-                            <span className="mt-1 block text-xs text-muted-foreground">
-                              Make this same floor asset available as a wall texture.
-                            </span>
-                          </span>
-                        </label>
-                      )}
                     </FormSection>
                   </fieldset>
                 </div>
@@ -1634,7 +1666,7 @@ export default function AssetLibrary({
 
             if (
               createdAsset.asset_type === "floor" &&
-              createdAsset.shareWithWalls === true
+              isSharedWithWalls(createdAsset)
             ) {
               void refreshWallMaterials().catch((error: unknown) => {
                 console.error("Failed to refresh newly shared wall materials:", error);

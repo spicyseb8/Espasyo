@@ -32,6 +32,8 @@ export interface Asset {
 
   shareWithWalls?: boolean;
 
+  sharedOnWalls?: boolean;
+
   asset_status?:
     | AssetStatus
     | null;

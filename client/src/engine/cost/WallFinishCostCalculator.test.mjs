@@ -294,3 +294,74 @@ test("section paints receive their own area and openings are deducted from the a
     assert.equal(items.find(item => item.name === "Soft gray")?.quantity, 1.5);
     assert.equal(items.find(item => item.name === "Primer")?.quantity, 1);
 });
+
+test("shared floor tiles retain per-piece pricing on walls without paint primer", () => {
+    const { corners, walls } = createTwoRoomPlan();
+    const tilePricePerPiece = 140;
+    const tileLength = 0.6;
+    const tileWidth = 0.6;
+    const tileArea = tileLength * tileWidth;
+    const tile = {
+        id: "shared-tile",
+        name: "Shared tile",
+        category: "wallFinish",
+        pricePerPiece: tilePricePerPiece,
+        length: tileLength,
+        width: tileWidth,
+        pricePerSquareMeter: tilePricePerPiece / tileArea
+    };
+    const items = calculateWallFinishCosts({
+        corners,
+        walls: [
+            walls.find(wall => wall.id === "ab"),
+            walls.find(wall => wall.id === "ed")
+        ],
+        wallHeight: 3,
+        doors: [],
+        windows: [],
+        openings: [],
+        wallFinishes: {
+            [WALL_SIDE_FINISH_BUCKET]: {
+                [getWallFinishSideKey("ab", 1)]: tile.id,
+                [getWallFinishSideKey("ed", 1)]: tile.id
+            }
+        }
+    }, materialId => materialId === tile.id ? tile : undefined);
+
+    assert.equal(items.length, 1);
+    assert.equal(items[0].name, "Shared tile");
+    assert.equal(items[0].quantity, 67);
+    assert.equal(items[0].unit, "pieces");
+    assert.equal(items[0].rate, tilePricePerPiece);
+    assert.equal(items[0].subtotal, 9380);
+    assert.equal(items.some(item => item.name === "Primer"), false);
+});
+
+test("wall materials priced per square meter remain area-priced", () => {
+    const { corners, walls } = createTwoRoomPlan();
+    const material = {
+        id: "shared-panel",
+        name: "Shared panel",
+        category: "wallFinish",
+        pricePerSquareMeter: 75
+    };
+    const items = calculateWallFinishCosts({
+        corners,
+        walls: [walls.find(wall => wall.id === "ab")],
+        wallHeight: 3,
+        doors: [],
+        windows: [],
+        openings: [],
+        wallFinishes: {
+            [WALL_SIDE_FINISH_BUCKET]: {
+                [getWallFinishSideKey("ab", 1)]: material.id
+            }
+        }
+    }, materialId => materialId === material.id ? material : undefined);
+
+    assert.equal(items.length, 1);
+    assert.equal(items[0].quantity, 12);
+    assert.equal(items[0].unit, "m²");
+    assert.equal(items[0].rate, 75);
+    assert.equal(items[0].subtotal, 900);
+});

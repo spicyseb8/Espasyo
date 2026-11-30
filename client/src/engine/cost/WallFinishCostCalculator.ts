@@ -9,6 +9,7 @@ import { findCachedWallMaterial } from "../materials/walls";
 import type { Material } from "../materials/MaterialTypes";
 import { getWallFinishSections } from "../walls/WallFinishUtils";
 import type { CostItem } from "./CostTypes";
+import { calculateFlooringPieceCost } from "./FlooringPieceCalculation";
 import type { WallPaintSeparatorMap } from "../../../../shared/wallPaintSeparators";
 
 export interface WallFinishCostOptions {
@@ -38,6 +39,15 @@ interface WallCutout {
     bottomY: number;
     topY: number;
     shape: "rectangle" | "arch";
+}
+
+interface GroupedWallMaterialCost {
+    item: CostItem;
+    piecePricing?: {
+        length: number;
+        width: number;
+        pricePerPiece: number;
+    };
 }
 
 const STANDARD_COVERAGE_AREA_M2 = 10;
@@ -219,6 +229,7 @@ export function calculateWallFinishCosts(
 
     const regions = solveRegions(corners, walls);
     const groupedPaints = new Map<string, CostItem>();
+    const groupedMaterials = new Map<string, GroupedWallMaterialCost>();
     let totalPaintArea = 0;
 
     for (const wall of walls) {
@@ -428,49 +439,104 @@ export function calculateWallFinishCosts(
                 continue;
             }
 
-            const paintPricePerLiter = Number(
-                material.pricePerLiter ??
-                material.pricePerSquareMeter
-            );
+            if (material.pricePerLiter !== undefined) {
+                const paintPricePerLiter = Number(material.pricePerLiter);
+                if (
+                    !Number.isFinite(paintPricePerLiter) ||
+                    paintPricePerLiter < 0
+                ) {
+                    console.warn(
+                        "Wall paint has an invalid price per liter:",
+                        finish.materialId,
+                        material.pricePerLiter
+                    );
+                    continue;
+                }
 
-            if (
-                !Number.isFinite(paintPricePerLiter) ||
-                paintPricePerLiter < 0
-            ) {
-                console.warn(
-                    "Wall material has an invalid price per liter:",
-                    finish.materialId,
-                    material.pricePerLiter ??
+                totalPaintArea += finishArea;
+                const requiredPaintLiters =
+                    finishArea /
+                    STANDARD_COVERAGE_AREA_M2 *
+                    STANDARD_LITERS_PER_COAT *
+                    TOPCOAT_COATS;
+                const existingPaint = groupedPaints.get(material.id);
+
+                if (existingPaint) {
+                    existingPaint.quantity += requiredPaintLiters;
+                    existingPaint.subtotal =
+                        existingPaint.quantity * existingPaint.rate;
+                } else {
+                    groupedPaints.set(material.id, {
+                        category: "wallFinish",
+                        name: material.name,
+                        quantity: requiredPaintLiters,
+                        unit: "L",
+                        rate: paintPricePerLiter,
+                        subtotal: requiredPaintLiters * paintPricePerLiter,
+                        coats: TOPCOAT_COATS
+                    });
+                }
+            } else {
+                const length = material.length;
+                const width = material.width;
+                const pricePerPiece = material.pricePerPiece;
+                const hasPiecePricing =
+                    typeof length === "number" &&
+                    Number.isFinite(length) &&
+                    length > 0 &&
+                    typeof width === "number" &&
+                    Number.isFinite(width) &&
+                    width > 0 &&
+                    typeof pricePerPiece === "number" &&
+                    Number.isFinite(pricePerPiece) &&
+                    pricePerPiece >= 0;
+                const materialPricePerSquareMeter = Number(
                     material.pricePerSquareMeter
                 );
-                continue;
-            }
+                if (
+                    !hasPiecePricing &&
+                    (!Number.isFinite(materialPricePerSquareMeter) ||
+                        materialPricePerSquareMeter < 0)
+                ) {
+                    console.warn(
+                        "Wall material has an invalid price per square meter:",
+                        finish.materialId,
+                        material.pricePerSquareMeter
+                    );
+                    continue;
+                }
 
-            totalPaintArea += finishArea;
-            const requiredPaintLiters =
-                finishArea /
-                STANDARD_COVERAGE_AREA_M2 *
-                STANDARD_LITERS_PER_COAT *
-                TOPCOAT_COATS;
+                const existingMaterial = groupedMaterials.get(material.id);
 
-            const existingPaint = groupedPaints.get(
-                material.id
-            );
-
-            if (existingPaint) {
-                existingPaint.quantity += requiredPaintLiters;
-                existingPaint.subtotal =
-                    existingPaint.quantity * existingPaint.rate;
-            } else {
-                groupedPaints.set(material.id, {
-                    category: "wallFinish",
-                    name: material.name,
-                    quantity: requiredPaintLiters,
-                    unit: "L",
-                    rate: paintPricePerLiter,
-                    subtotal: requiredPaintLiters * paintPricePerLiter,
-                    coats: TOPCOAT_COATS
-                });
+                if (existingMaterial) {
+                    existingMaterial.item.quantity += finishArea;
+                    existingMaterial.item.subtotal =
+                        existingMaterial.item.quantity *
+                        existingMaterial.item.rate;
+                } else {
+                    const areaRate = hasPiecePricing
+                        ? pricePerPiece / (length * width)
+                        : materialPricePerSquareMeter;
+                    groupedMaterials.set(material.id, {
+                        item: {
+                            category: "wallFinish",
+                            name: material.name,
+                            quantity: finishArea,
+                            unit: "m²",
+                            rate: areaRate,
+                            subtotal: finishArea * areaRate
+                        },
+                        ...(hasPiecePricing
+                            ? {
+                                piecePricing: {
+                                    length,
+                                    width,
+                                    pricePerPiece
+                                }
+                            }
+                            : {})
+                    });
+                }
             }
         }
 }
@@ -499,6 +565,37 @@ export function calculateWallFinishCosts(
 
     return [
         ...costs,
-        ...groupedPaints.values()
+        ...groupedPaints.values(),
+        ...Array.from(groupedMaterials.values(), ({ item, piecePricing }) => {
+            if (!piecePricing) {
+                return item;
+            }
+
+            const pieceCost = calculateFlooringPieceCost(
+                item.quantity,
+                piecePricing.length,
+                piecePricing.width,
+                piecePricing.pricePerPiece
+            );
+            if (!pieceCost) {
+                console.warn(
+                    "Wall material piece pricing could not be calculated:",
+                    item.name,
+                    item.quantity,
+                    piecePricing
+                );
+                return item;
+            }
+
+            return {
+                ...item,
+                quantity: pieceCost.piecesNeeded,
+                unit: "pieces",
+                rate: pieceCost.rate,
+                subtotal: pieceCost.subtotal,
+                length: piecePricing.length,
+                width: piecePricing.width
+            };
+        })
     ];
 }

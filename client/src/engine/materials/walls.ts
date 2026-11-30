@@ -34,6 +34,7 @@ interface FirebaseWallAsset {
     asset_type: "wall" | "floor";
     asset_status?: string;
     shareWithWalls?: boolean;
+    sharedOnWalls?: boolean;
     category: string;
     price?: number;
     pricePerPiece?: number;
@@ -99,19 +100,20 @@ async function resolveStorageUrl(
 async function getWallTextureUrl(
     data: FirebaseWallAsset
 ): Promise<string | undefined> {
+    const textureSource =
+        data.base_color_url?.trim() ||
+        data.diffuse_url?.trim() ||
+        data.base_color_path ||
+        data.diffuse_path;
     if (
         data.asset_type === "wall" &&
-        (data.category === "paint" || data.color?.trim())
+        data.category.trim().toLowerCase() === "paint" &&
+        !textureSource
     ) {
         return undefined;
     }
 
-    return resolveStorageUrl(
-        data.base_color_url?.trim() ||
-        data.diffuse_url?.trim() ||
-        data.base_color_path ||
-        data.diffuse_path
-    );
+    return resolveStorageUrl(textureSource);
 }
 
 async function getWallThumbnailUrl(
@@ -126,17 +128,33 @@ async function getWallThumbnailUrl(
 
 async function loadWallMaterials(): Promise<Material[]> {
     const assets = collection(db, "assets");
-    const [wallsSnapshot, sharedAssetsSnapshot] = await Promise.all([
+    const [
+        wallsSnapshot,
+        legacySharedAssetsSnapshot,
+        sharedAssetsSnapshot
+    ] = await Promise.all([
         getDocs(query(assets, where("asset_type", "==", "wall"))),
-        getDocs(query(assets, where("shareWithWalls", "==", true)))
+        getDocs(query(assets, where("shareWithWalls", "==", true))),
+        getDocs(query(assets, where("sharedOnWalls", "==", true)))
     ]);
-    const sharedFloorDocs = sharedAssetsSnapshot.docs.filter(document => {
-        const data = document.data() as FirebaseWallAsset;
-        return data.asset_type === "floor" && data.shareWithWalls === true;
-    });
+    const sharedFloorDocs = new Map(
+        [
+            ...legacySharedAssetsSnapshot.docs,
+            ...sharedAssetsSnapshot.docs
+        ]
+            .filter(document => {
+                const data = document.data() as FirebaseWallAsset;
+                return data.asset_type === "floor" &&
+                    (data.sharedOnWalls === true || data.shareWithWalls === true);
+            })
+            .map(document => [document.id, document] as const)
+    );
+    const wallDocumentIds = new Set(wallsSnapshot.docs.map(document => document.id));
     const documents = [
         ...wallsSnapshot.docs,
-        ...sharedFloorDocs
+        ...Array.from(sharedFloorDocs.values()).filter(
+            document => !wallDocumentIds.has(document.id)
+        )
     ];
 
     cachedWallStorageSources = documents
@@ -214,6 +232,11 @@ async function loadWallMaterials(): Promise<Material[]> {
                 floorPricePerPiece !== undefined && length && width
                     ? floorPricePerPiece / (length * width)
                     : Number(data.price ?? 0);
+            const priceConfigured = floorPricePerPiece !== undefined
+                ? Boolean(length && width)
+                : typeof data.price === "number" &&
+                    Number.isFinite(data.price) &&
+                    data.price >= 0;
 
             const material: Material = {
                 id: doc.id,
@@ -221,15 +244,14 @@ async function loadWallMaterials(): Promise<Material[]> {
                 category: "wallFinish",
                 sourceCategory: data.category,
                 pricePerSquareMeter,
+                ...(floorPricePerPiece !== undefined
+                    ? { pricePerPiece: floorPricePerPiece }
+                    : {}),
                 ...(data.asset_type === "wall" &&
                 data.category.toLowerCase() === "paint"
                     ? { pricePerLiter: Number(data.price ?? 0) }
                     : {}),
-                priceConfigured:
-                    floorPricePerPiece !== undefined ||
-                    (typeof data.price === "number" &&
-                        Number.isFinite(data.price) &&
-                        data.price >= 0),
+                priceConfigured,
                 length,
                 width,
                 floorPattern,

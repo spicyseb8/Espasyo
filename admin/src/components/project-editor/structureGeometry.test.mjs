@@ -83,6 +83,12 @@ function addRectangularRoom(structure, minX, minZ, maxX, maxZ, prefix) {
     return result;
 }
 
+test("new managed structures default to 2.6-meter walls", () => {
+    const structure = createManagedStructure("project-1", "Plan", "client-1");
+
+    assert.equal(structure.wallHeight, 2.6);
+});
+
 test("copying the first-floor outline keeps only exterior geometry with fresh IDs", () => {
     let source = createManagedStructure("project-1", "Plan", "client-1");
     source = addRectangularRoom(source, 0, 0, 4, 4, "left");
@@ -309,6 +315,7 @@ test("windows can occupy different elevations and must fit within wall vertical 
     const end = { id: "b", position: { x: 5, y: 0, z: 0 } };
     const structure = {
         ...base,
+        wallHeight: 3,
         layoutConfirmed: true,
         corners: [start, end],
         walls: [{ id: "wall", start, end }]
