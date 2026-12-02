@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   reload,
   sendEmailVerification,
@@ -51,6 +52,7 @@ const BACKGROUND_IMAGE = "/images/white-brackground.jpg";
 type LoginFormProps = React.ComponentProps<"div">;
 
 function LoginForm({ className, ...props }: LoginFormProps) {
+  const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [emailTouched, setEmailTouched] = useState(false);
@@ -154,7 +156,7 @@ function LoginForm({ className, ...props }: LoginFormProps) {
       }
 
       // Login successful — go to the dashboard.
-      window.location.href = "/";
+      navigate("/", { replace: true });
     } catch (error: unknown) {
       console.error("Login error:", error);
 

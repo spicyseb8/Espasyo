@@ -1,5 +1,4 @@
-import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes } from "react-router-dom";
 
 import AccountSettings from "@/components/pages/AccountSettings/AccountSettings";
 import AdminAccountSettings from "@/components/pages/AdminAccountSettings";
@@ -16,7 +15,7 @@ import RecentActivitiesPage from "@/components/pages/RecentActivitiesPage";
 import { useAuth } from "@/context/AuthContext";
 import AssetStartupGate from "@/engine/AssetStartupGate";
 
-function RequireAdmin({ children }: { children: ReactNode }) {
+function RequireAdmin() {
   const { user, role, loading } = useAuth();
 
   if (loading) {
@@ -31,7 +30,7 @@ function RequireAdmin({ children }: { children: ReactNode }) {
     return <Navigate to="/login" replace />;
   }
 
-  return children;
+  return <Outlet />;
 }
 
 function App() {
@@ -40,124 +39,89 @@ function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
 
-      <Route
-        path="/glb-rescaler"
-        element={
-          <RequireAdmin>
-            <ModelSizeChecker />
-          </RequireAdmin>
-        }
-      />
+        <Route element={<RequireAdmin />}>
+          <Route path="/glb-rescaler" element={<ModelSizeChecker />} />
+          <Route
+            path="/projects/draft/:draftId"
+            element={<AdminStructuralEditor />}
+          />
+          <Route
+            path="/projects/edit/:projectId"
+            element={<AdminStructuralEditor />}
+          />
+          <Route
+            path="/projects/view/:projectId"
+            element={<AdminProjectLoader />}
+          />
+          <Route
+            path="/users/:id"
+            element={
+              <DashboardLayout>
+                {() => <AccountSettings type="user" />}
+              </DashboardLayout>
+            }
+          />
+          <Route
+            path="/employees/:id"
+            element={
+              <DashboardLayout>
+                {() => <AccountSettings type="employee" />}
+              </DashboardLayout>
+            }
+          />
+          <Route
+            path="/account-settings"
+            element={
+              <DashboardLayout>
+                {() => <AdminAccountSettings />}
+              </DashboardLayout>
+            }
+          />
+          <Route
+            path="/activities"
+            element={
+              <DashboardLayout>
+                {() => <RecentActivitiesPage />}
+              </DashboardLayout>
+            }
+          />
+          <Route
+            path="/"
+            element={
+              <DashboardLayout>
+                {(selectedPage) => {
+                  if (selectedPage === "customers") {
+                    return <UserTable type="customers" />;
+                  }
 
-      <Route
-        path="/projects/draft/:draftId"
-        element={
-          <RequireAdmin>
-            <AdminStructuralEditor />
-          </RequireAdmin>
-        }
-      />
+                  if (selectedPage === "employees") {
+                    return <UserTable type="employees" />;
+                  }
 
-      <Route
-        path="/projects/edit/:projectId"
-        element={
-          <RequireAdmin>
-            <AdminStructuralEditor />
-          </RequireAdmin>
-        }
-      />
+                  if (selectedPage === "furniture") {
+                    return <AssetLibrary type="furniture" />;
+                  }
 
-      <Route
-        path="/projects/view/:projectId"
-        element={
-          <RequireAdmin>
-            <AdminProjectLoader />
-          </RequireAdmin>
-        }
-      />
+                  if (selectedPage === "floors") {
+                    return <AssetLibrary type="floor" />;
+                  }
 
-      <Route
-        path="/users/:id"
-        element={
-          <RequireAdmin>
-            <DashboardLayout>
-              {() => <AccountSettings type="user" />}
-            </DashboardLayout>
-          </RequireAdmin>
-        }
-      />
+                  if (selectedPage === "walls") {
+                    return <AssetLibrary type="wall" />;
+                  }
 
-      <Route
-        path="/employees/:id"
-        element={
-          <RequireAdmin>
-            <DashboardLayout>
-              {() => <AccountSettings type="employee" />}
-            </DashboardLayout>
-          </RequireAdmin>
-        }
-      />
+                  if (selectedPage === "projects") {
+                    return <ProjectManagement />;
+                  }
 
-      <Route
-        path="/account-settings"
-        element={
-          <RequireAdmin>
-            <DashboardLayout>
-              {() => <AdminAccountSettings />}
-            </DashboardLayout>
-          </RequireAdmin>
-        }
-      />
+                  return <Home />;
+                }}
+              </DashboardLayout>
+            }
+          />
+        </Route>
 
-      <Route
-        path="/activities"
-        element={
-          <RequireAdmin>
-            <DashboardLayout>
-              {() => <RecentActivitiesPage />}
-            </DashboardLayout>
-          </RequireAdmin>
-        }
-      />
-
-      <Route
-        path="/"
-        element={
-          <RequireAdmin>
-            <DashboardLayout>
-              {(selectedPage) => {
-                if (selectedPage === "customers") {
-                  return <UserTable type="customers" />;
-                }
-
-                if (selectedPage === "employees") {
-                  return <UserTable type="employees" />;
-                }
-
-                if (selectedPage === "furniture") {
-                  return <AssetLibrary type="furniture" />;
-                }
-
-                if (selectedPage === "floors") {
-                  return <AssetLibrary type="floor" />;
-                }
-
-                if (selectedPage === "walls") {
-                  return <AssetLibrary type="wall" />;
-                }
-
-                if (selectedPage === "projects") {
-                  return <ProjectManagement />;
-                }
-
-                return <Home />;
-              }}
-            </DashboardLayout>
-          </RequireAdmin>
-        }
-      />
-
-      <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     </AssetStartupGate>
   );

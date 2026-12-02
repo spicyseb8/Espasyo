@@ -7,7 +7,8 @@ import {
 
 import {
   collection,
-  getDocs,
+  getDocsFromServer,
+  onSnapshot,
   query,
   where,
 } from "firebase/firestore";
@@ -46,11 +47,14 @@ export function AuthProvider({
 
   useEffect(() => {
     let authStateVersion = 0;
+    let unsubscribeEmployee: (() => void) | null = null;
 
     const unsubscribe = onAuthStateChanged(
       auth,
       async (firebaseUser) => {
         const currentVersion = ++authStateVersion;
+        unsubscribeEmployee?.();
+        unsubscribeEmployee = null;
         setLoading(true);
 
         try {
@@ -89,7 +93,7 @@ export function AuthProvider({
           );
 
           const employeeSnapshot =
-            await getDocs(employeeQuery);
+            await getDocsFromServer(employeeQuery);
 
           if (
             currentVersion !== authStateVersion ||
@@ -98,20 +102,73 @@ export function AuthProvider({
             return;
           }
 
-          const employee = employeeSnapshot.docs.find(
-            (document) =>
-              isAdminRole(document.data().role) &&
-              document.data().account_status === "active"
-          );
-          const employeeRole = employee?.data().role;
+          const getActiveRole = (snapshot: typeof employeeSnapshot) => {
+            const employee = snapshot.docs.find(
+              (document) =>
+                isAdminRole(document.data().role) &&
+                document.data().account_status === "active"
+            );
+            const employeeRole = employee?.data().role;
+            return isAdminRole(employeeRole) ? employeeRole : null;
+          };
 
-          if (!isAdminRole(employeeRole)) {
+          const employeeRole = getActiveRole(employeeSnapshot);
+
+          if (!employeeRole) {
             await signOut(auth);
             return;
           }
 
           setUser(currentUser);
           setRole(employeeRole);
+
+          unsubscribeEmployee = onSnapshot(
+            employeeQuery,
+            { includeMetadataChanges: true },
+            (snapshot) => {
+              if (
+                currentVersion !== authStateVersion ||
+                auth.currentUser?.uid !== currentUser.uid ||
+                snapshot.metadata.fromCache
+              ) {
+                return;
+              }
+
+              const activeRole = getActiveRole(snapshot);
+              if (!activeRole) {
+                setUser(null);
+                setRole(null);
+                void signOut(auth).catch((signOutError) => {
+                  console.error(
+                    "Unable to sign out after admin access was revoked:",
+                    signOutError
+                  );
+                });
+                return;
+              }
+
+              setUser(currentUser);
+              setRole(activeRole);
+            },
+            (error) => {
+              if (
+                currentVersion !== authStateVersion ||
+                auth.currentUser?.uid !== currentUser.uid
+              ) {
+                return;
+              }
+
+              console.error("Admin authorization listener failed:", error);
+              setUser(null);
+              setRole(null);
+              void signOut(auth).catch((signOutError) => {
+                console.error(
+                  "Unable to sign out after admin authorization failed:",
+                  signOutError
+                );
+              });
+            }
+          );
         } catch (error) {
           if (currentVersion !== authStateVersion) {
             return;
@@ -142,7 +199,11 @@ export function AuthProvider({
       }
     );
 
-    return unsubscribe;
+    return () => {
+      authStateVersion += 1;
+      unsubscribeEmployee?.();
+      unsubscribe();
+    };
   }, []);
 
   return (
