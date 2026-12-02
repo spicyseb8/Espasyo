@@ -6,7 +6,7 @@ import {
     useRef,
     useState
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import "./Editor.css";
 
@@ -41,6 +41,9 @@ import EditorExitGuard
 import type { WorkspacePanel } from "../Workspace/WorkspaceTabs";
 import useEditorGuide from "./InstructionModal/useEditorGuide";
 import useEditor from "../../context/editor/useEditor";
+import { auth } from "../../firebase/firebase";
+import DeletedAssetsReminder from "../Topbar/DeletedAssetsReminder";
+import { useDeletedProjectAssets } from "../Topbar/useDeletedProjectAssets";
 import type { CostEstimate } from "../../engine/cost/CostTypes";
 import type { ClientProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
 import type { DiscontinuedProjectAsset } from "../../services/clientProjectWorkflow";
@@ -82,6 +85,14 @@ export default function Editor({
     const [lastPanel, setLastPanel] =
         useState<WorkspaceTabPanel>("furniture");
     const { state } = useEditor();
+    const { projectId: routeProjectId } = useParams<{ projectId?: string }>();
+    const [searchParams] = useSearchParams();
+    const deletedAssetsProjectId = routeProjectId ?? searchParams.get("draft") ?? "";
+    const { assets: deletedProjectAssets } = useDeletedProjectAssets(
+        state,
+        deletedAssetsProjectId || undefined
+    );
+    const userId = auth.currentUser?.uid;
 
     const [
         walkthroughSpawnConfirmed,
@@ -222,6 +233,9 @@ export default function Editor({
                         viewOnlyTitle={viewOnlyTitle}
                         savedEstimate={savedEstimate}
                         discontinuedAssets={discontinuedAssets}
+                        deletedProjectAssets={deletedProjectAssets}
+                        deletedAssetsProjectId={deletedAssetsProjectId}
+                        deletedAssetsUserId={userId}
                     />
                 ) : (
                     <header className="view-only-header">
@@ -230,6 +244,12 @@ export default function Editor({
                             <span className="view-only-badge">View only</span>
                             <span className="view-only-title">{viewOnlyTitle}</span>
                         </div>
+                        <DeletedAssetsReminder
+                            key={`${userId ?? ""}:${deletedAssetsProjectId}`}
+                            assets={deletedProjectAssets}
+                            projectId={deletedAssetsProjectId}
+                            userId={userId}
+                        />
                     </header>
                 )}
 

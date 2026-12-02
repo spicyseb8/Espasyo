@@ -5,11 +5,14 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import AdminProjectScene from "../project-loader/AdminProjectScene";
+import DeletedAssetsReminder from "../project-loader/DeletedAssetsReminder";
+import { useDeletedProjectAssets } from "../project-loader/useDeletedProjectAssets";
 import type { AdminProject } from "@/services/assets/projectService";
 import type { SavedProjectData } from "./ProjectTypes";
 import AdminCostEstimator from "./engine/cost/AdminCostEstimator";
 import LoadingScreen from "@/components/LoadingScreen";
 import type { AdminProjectAssetResolution } from "./ProjectAssetResolutionContext";
+import { auth } from "@/firebase/firebase";
 
 interface AdminProjectViewerProps {
     metadata: AdminProject;
@@ -25,6 +28,8 @@ export default function AdminProjectViewer({
     assetResolution
 }: AdminProjectViewerProps) {
     const navigate = useNavigate();
+    const { assets: deletedAssets, isLoading: deletedAssetsLoading } =
+        useDeletedProjectAssets(projectData, metadata.projectId);
 
     //==================================================
     // FLOORS
@@ -86,9 +91,10 @@ export default function AdminProjectViewer({
     const [sceneReady, setSceneReady] = useState(false);
     const [runtimeAssetFailures, setRuntimeAssetFailures] = useState<string[]>([]);
     const [assetWarningDismissed, setAssetWarningDismissed] = useState(false);
+    const deletedAssetIds = new Set(deletedAssets.map(asset => asset.assetId));
     const reportedUnavailableAssetIds = [
         ...new Set([...unavailableAssetIds, ...runtimeAssetFailures])
-    ];
+    ].filter(assetId => !deletedAssetIds.has(assetId));
     const handleSceneReady = useCallback(() => {
         setSceneReady(true);
     }, []);
@@ -134,6 +140,12 @@ export default function AdminProjectViewer({
                 </div>
 
                 <div className="flex items-center gap-2">
+                    <DeletedAssetsReminder
+                        key={`${auth.currentUser?.uid ?? ""}:${metadata.projectId}`}
+                        assets={deletedAssets}
+                        projectId={metadata.projectId}
+                        userId={auth.currentUser?.uid}
+                    />
                     <div className="relative">
                         <AdminCostEstimator projectData={projectData} />
                     </div>
@@ -186,7 +198,9 @@ export default function AdminProjectViewer({
                     )}
 
                     {/* Asset warning (dismissible, details collapsed) */}
-                    {reportedUnavailableAssetIds.length > 0 && !assetWarningDismissed && (
+                    {!deletedAssetsLoading &&
+                        reportedUnavailableAssetIds.length > 0 &&
+                        !assetWarningDismissed && (
                         <div
                             role="alert"
                             className="absolute bottom-4 left-4 z-20 max-w-[340px] rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 shadow"

@@ -172,6 +172,13 @@ export default function Scene({
         state,
         dispatch
     } = useEditor();
+    const resolvedAssetResolution = assetResolution ?? {
+        mode: "live" as const,
+        manifest: null,
+        modelAssets: new Map(),
+        floorMaterials: new Map(),
+        wallMaterials: new Map()
+    };
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const [roomApplyPopup, setRoomApplyPopup] = useState<{
@@ -369,13 +376,7 @@ export default function Scene({
             }}
         >
             <ProjectAssetResolutionContext.Provider
-                value={assetResolution ?? {
-                    mode: "live",
-                    manifest: null,
-                    modelAssets: new Map(),
-                    floorMaterials: new Map(),
-                    wallMaterials: new Map()
-                }}
+                value={resolvedAssetResolution}
             >
             <Canvas
                 onCreated={({ gl }) => {

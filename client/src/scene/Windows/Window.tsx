@@ -45,7 +45,6 @@ import {
 
 import useEditor
     from "../../context/editor/useEditor";
-import UnavailableAssetPlaceholder from "../UnavailableAssetPlaceholder";
 import { resolveClientModelAsset } from "../../engine/ProjectAssetResolutionContext";
 
 
@@ -911,16 +910,7 @@ export default function Window({
 
     if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
         console.warn("Window asset no longer available:", window.assetId);
-        return (
-            <UnavailableAssetPlaceholder
-                itemId={window.id}
-                position={window.position}
-                rotationY={window.rotationY}
-                width={window.width}
-                depth={window.depth}
-                height={window.height}
-            />
-        );
+        return null;
     }
 
 

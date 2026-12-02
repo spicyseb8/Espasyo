@@ -9,7 +9,6 @@ import type {
 
 import AdminFurniture
     from "./AdminFurniture";
-import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
 import { resolveAdminModelAsset } from "../ProjectAssetResolutionContext";
 
 
@@ -59,17 +58,7 @@ export default function AdminFurnitures({
                         if (!asset || typeof asset.model !== "string" || !asset.model.trim()) {
                             console.warn("Admin furniture asset no longer available:", item.assetId);
                             onAssetError(item.assetId);
-                            return (
-                                <AdminUnavailableAssetPlaceholder
-                                    key={item.id}
-                                    itemId={item.id}
-                                    position={item.position}
-                                    rotationY={item.rotationY}
-                                    width={item.width}
-                                    depth={item.depth}
-                                    height={item.height}
-                                />
-                            );
+                            return null;
                         }
 
 

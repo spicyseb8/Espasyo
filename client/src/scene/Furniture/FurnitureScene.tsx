@@ -48,7 +48,6 @@ import {
 } from "three";
 import { disposeClonedMaterials } from "../disposeClonedMaterials";
 import ModelErrorBoundary from "../ModelErrorBoundary";
-import UnavailableAssetPlaceholder from "../UnavailableAssetPlaceholder";
 import { resolveClientModelAsset } from "../../engine/ProjectAssetResolutionContext";
 
 
@@ -73,9 +72,6 @@ interface FurnitureItemProps {
     modelOffset:
         Furniture["modelOffset"];
 
-    width: number;
-    depth: number;
-    height: number;
 }
 
 
@@ -93,16 +89,12 @@ function FurnitureItem({
 
     rotationY,
 
-    modelOffset,
-    width,
-    depth,
-    height
+    modelOffset
 
 }: FurnitureItemProps) {
 
     const {
-        state,
-        dispatch
+        state
     } = useEditor();
 
 
@@ -162,27 +154,7 @@ function FurnitureItem({
 
     if (!asset || typeof asset.model !== "string" || asset.model.trim() === "") {
         console.warn("Furniture asset no longer available:", assetId);
-        return (
-            <UnavailableAssetPlaceholder
-                itemId={id}
-                position={position}
-                rotationY={rotationY}
-                width={width}
-                depth={depth}
-                height={height}
-                onRemove={() => dispatch({
-                    type: "REMOVE_DISCONTINUED_ASSET",
-                    payload: {
-                        assetId,
-                        target: {
-                            kind: "furniture",
-                            floorId: state.activeFloorId,
-                            itemId: id
-                        }
-                    }
-                })}
-            />
-        );
+        return null;
     }
 
 
@@ -1204,9 +1176,6 @@ function FurnitureScene() {
                                 position={furniture.position}
                                 rotationY={furniture.rotationY}
                                 modelOffset={furniture.modelOffset}
-                                width={furniture.width}
-                                depth={furniture.depth}
-                                height={furniture.height}
                             />
                         </ModelErrorBoundary>
 

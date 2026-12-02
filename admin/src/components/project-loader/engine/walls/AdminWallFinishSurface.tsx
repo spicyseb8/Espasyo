@@ -3,8 +3,6 @@ import {
     useMemo,
     useState
 } from "react";
-import { Html } from "@react-three/drei";
-
 import {
     ExtrudeGeometry,
     MeshStandardMaterial,
@@ -582,7 +580,6 @@ export default function AdminWallFinishSurface({
             texture
         ]);
 
-
     useEffect(() => {
 
         return () => {
@@ -603,17 +600,6 @@ export default function AdminWallFinishSurface({
 
         return (
             <>
-            {!material && (
-                <Html center position={[
-                    position.x,
-                    position.y + piece.height / 2,
-                    position.z
-                ]}>
-                    <span className="rounded bg-zinc-800/90 px-2 py-1 text-[11px] font-semibold text-white">
-                        Asset no longer available
-                    </span>
-                </Html>
-            )}
             <mesh
 
                 geometry={
@@ -656,17 +642,6 @@ export default function AdminWallFinishSurface({
 
     return (
         <>
-        {!material && (
-            <Html center position={[
-                position.x,
-                position.y + piece.height / 2,
-                position.z
-            ]}>
-                <span className="rounded bg-zinc-800/90 px-2 py-1 text-[11px] font-semibold text-white">
-                    Asset no longer available
-                </span>
-            </Html>
-        )}
         <mesh
 
             position={

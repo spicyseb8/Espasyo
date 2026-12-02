@@ -28,7 +28,6 @@ import type {
 
 import useEditor
     from "../../context/editor/useEditor";
-import UnavailableAssetLabel from "../UnavailableAssetLabel";
 import type { PaintApplyTarget } from "../PaintApplyTarget";
 
 import type {
@@ -732,7 +731,7 @@ export default function Floor({
         Boolean(selectedMaterialId) && !selectedMaterial;
     const unavailableFinishMaterial: Material = {
         id: selectedMaterialId ?? "unavailable-finish",
-        name: "Asset no longer available",
+        name: "Neutral fallback",
         category: "flooring",
         pricePerSquareMeter: 0,
         color: "#d7dce2",
@@ -1117,26 +1116,6 @@ export default function Floor({
                         side={DoubleSide}
                     />
                 </mesh>
-            )}
-            {selectedMaterialUnavailable && labelAnchor && (
-                <UnavailableAssetLabel
-                    onRemove={() => dispatch({
-                        type: "REMOVE_DISCONTINUED_ASSET",
-                        payload: {
-                            assetId: selectedMaterialId,
-                            target: {
-                                kind: "floor-finish",
-                                floorId: state.activeFloorId,
-                                regionId: region.id
-                            }
-                        }
-                    })}
-                    position={[
-                        labelAnchor.point.x,
-                        floorY + 0.025,
-                        labelAnchor.point.z
-                    ]}
-                />
             )}
             {paintHovered && state.activeFloorMaterialId && (
                 <mesh

@@ -1,0 +1,5 @@
+// Merge into the existing Firestore ruleset. Admin SDK writes bypass these rules.
+match /deletedAssets/{assetId} {
+  allow read: if request.auth != null;
+  allow create, update, delete: if false;
+}

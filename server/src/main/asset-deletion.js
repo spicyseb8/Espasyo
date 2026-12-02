@@ -7,9 +7,10 @@ function createAssetDeletionError(statusCode, message) {
   return error;
 }
 
-export async function deleteAssetRecord(db, assetId) {
+export async function deleteAssetRecord(db, assetId, deletedBy = "") {
   const assetReference = db.collection("assets").doc(assetId);
   const tombstoneReference = db.collection("discontinued_assets").doc(assetId);
+  const deletedAssetReference = db.collection("deletedAssets").doc(assetId);
   const indexStateReference = db.collection("systemMigrations").doc("project-asset-indexes");
 
   return db.runTransaction(async (transaction) => {
@@ -65,6 +66,14 @@ export async function deleteAssetRecord(db, assetId) {
       category: typeof asset.category === "string" ? asset.category : "",
       asset_type: typeof asset.asset_type === "string" ? asset.asset_type : "",
       discontinued_at: FieldValue.serverTimestamp(),
+    });
+    transaction.set(deletedAssetReference, {
+      assetId,
+      name: typeof asset.name === "string" ? asset.name : "",
+      category: typeof asset.category === "string" ? asset.category : "",
+      assetType: typeof asset.asset_type === "string" ? asset.asset_type : "",
+      deletedAt: FieldValue.serverTimestamp(),
+      deletedBy,
     });
     transaction.delete(assetReference);
     return asset;

@@ -18,13 +18,9 @@ import {
     isFloorPattern
 } from "../../../../shared/flooring/patterns";
 import {
-    getWallFinishSideKey,
-    WALL_SIDE_FINISH_BUCKET,
     type WallFinishSide
 } from "../../engine/walls/WallFinishUtils";
 import { useProjectAssetResolution } from "../../engine/ProjectAssetResolutionContext";
-import useEditor from "../../context/editor/useEditor";
-import UnavailableAssetLabel from "../UnavailableAssetLabel";
 
 interface Props {
     piece: WallPiece;
@@ -35,7 +31,6 @@ const FINISH_THICKNESS = 0.004;
 const FINISH_GAP = 0.002;
 
 export default function WallFinishSurface({ piece, finish }: Props) {
-    const { state, dispatch } = useEditor();
     const assetResolution = useProjectAssetResolution();
     const snapshotEntry = assetResolution.mode === "live"
         ? undefined
@@ -278,53 +273,6 @@ export default function WallFinishSurface({ piece, finish }: Props) {
         });
     }, [activeMaterial, texture]);
 
-    const sideFinishKey = getWallFinishSideKey(finish.wallId, finish.side);
-    const wallFinishEntries = Object.entries(state.wallFinishes);
-    const globalBaseRegionId =
-        state.wallFinishes[WALL_SIDE_FINISH_BUCKET]?.[sideFinishKey] ===
-        finish.materialId
-            ? WALL_SIDE_FINISH_BUCKET
-            : null;
-    const matchingSideRegions = wallFinishEntries.filter(
-        ([regionId, assignments]) =>
-            regionId !== WALL_SIDE_FINISH_BUCKET &&
-            assignments[sideFinishKey] === finish.materialId
-    );
-    const matchingLegacyRegions = wallFinishEntries.filter(
-        ([regionId, assignments]) =>
-            regionId !== WALL_SIDE_FINISH_BUCKET &&
-            assignments[finish.wallId] === finish.materialId
-    );
-    const baseRegionId = finish.section
-        ? globalBaseRegionId ??
-            matchingSideRegions[matchingSideRegions.length - 1]?.[0] ??
-            matchingLegacyRegions[matchingLegacyRegions.length - 1]?.[0] ??
-            null
-        : null;
-
-    const removeUnavailableFinish = () => dispatch({
-        type: "REMOVE_DISCONTINUED_ASSET",
-        payload: {
-            assetId: finish.materialId,
-            target: finish.section
-                ? {
-                    kind: "wall-section-finish",
-                    floorId: state.activeFloorId,
-                    wallId: finish.wallId,
-                    side: finish.side,
-                    sectionId: finish.section.id,
-                    baseRegionId
-                }
-                : {
-                    kind: "wall-finish",
-                    floorId: state.activeFloorId,
-                    regionId: finish.regionId,
-                    wallId: finish.wallId,
-                    side: finish.side
-                }
-        }
-    });
-
     useEffect(() => {
         return () => {
             finishMaterial.dispose();
@@ -334,12 +282,6 @@ export default function WallFinishSurface({ piece, finish }: Props) {
     if (piece.kind === "arch" && archGeometry) {
         return (
             <>
-                {!activeMaterial && (
-                    <UnavailableAssetLabel
-                        position={[position.x, position.y + piece.height / 2, position.z]}
-                        onRemove={removeUnavailableFinish}
-                    />
-                )}
                 <mesh
                     geometry={archGeometry}
                     position={position}
@@ -356,12 +298,6 @@ export default function WallFinishSurface({ piece, finish }: Props) {
 
     return (
         <>
-            {!activeMaterial && (
-                <UnavailableAssetLabel
-                    position={[position.x, position.y + piece.height / 2, position.z]}
-                    onRemove={removeUnavailableFinish}
-                />
-            )}
             <mesh
                 position={position}
                 rotation={[0, -piece.rotationY, 0]}

@@ -46,6 +46,8 @@ import AdminToolDock from "./Admintooldock";
 import type { AdminStructuralTool } from "./Admintooldock";
 import AdminFloorRail from "./Adminfloorrail";
 import AdminStructureScene from "./AdminStructureScene";
+import DeletedAssetsReminder from "@/components/project-loader/DeletedAssetsReminder";
+import { useDeletedProjectAssets } from "@/components/project-loader/useDeletedProjectAssets";
 import {
     blueprintDisplayBounds,
     calculateCalibratedBlueprintWidth,
@@ -305,6 +307,18 @@ export default function AdminStructuralEditor() {
     const [floorPlans, setFloorPlans] = useState<ManagedEditorFloor[]>([]);
     const [activeFloorId, setActiveFloorId] = useState<string | null>(null);
     const structure = floorPlans.find(floor => floor.floorId === activeFloorId)?.structure ?? null;
+    const deletedAssetProjectData = useMemo(() => ({
+        projectId: structure?.projectId ?? projectId ?? draftId ?? "",
+        floors: floorPlans.map(floor => ({
+            floorId: floor.floorId,
+            name: floor.name,
+            structure: floor.structure
+        }))
+    }), [draftId, floorPlans, projectId, structure?.projectId]);
+    const { assets: deletedAssets } = useDeletedProjectAssets(
+        deletedAssetProjectData,
+        projectId ?? draftId ?? structure?.projectId
+    );
     useEffect(() => {
         if (focusProjectName && initializationState === "ready" && !isReadOnly) {
             projectNameInputRef.current?.focus();
@@ -2866,6 +2880,12 @@ export default function AdminStructuralEditor() {
                     )}
                 </div>
                 <div className="admin-editor-header-right">
+                    <DeletedAssetsReminder
+                        key={`${user?.uid ?? ""}:${projectId ?? draftId ?? structure?.projectId ?? ""}`}
+                        assets={deletedAssets}
+                        projectId={projectId ?? draftId ?? structure?.projectId ?? ""}
+                        userId={user?.uid}
+                    />
                     {isPublished && deadline && (
                         <span className="admin-editor-badge" role="status">
                             Deadline: {formatEditorDeadline(deadline)} (11:59 PM Philippine time)

@@ -4,10 +4,11 @@ import test from "node:test";
 import { deleteAssetRecord } from "./asset-deletion.js";
 import { createRequireRole } from "./authorization-core.js";
 
-function createDb(asset, projects = [], migrationComplete = true) {
+function createDb(asset, projects = [], migrationComplete = true, failDeletedAssetWrite = false) {
   const collections = new Map([
     ["assets", new Map(asset ? [[asset.id, { ...asset }]] : [])],
     ["discontinued_assets", new Map()],
+    ["deletedAssets", new Map()],
     ["assetUsageLocks", new Map()],
     ["systemMigrations", new Map(migrationComplete
       ? [["project-asset-indexes", { complete: true }]]
@@ -57,6 +58,9 @@ function createDb(asset, projects = [], migrationComplete = true) {
           };
         },
         set(reference, value) {
+          if (failDeletedAssetWrite && reference.collection === "deletedAssets") {
+            throw new Error("Tombstone write failed.");
+          }
           pendingWrites.push({ type: "set", reference, value });
         },
         delete(reference) {
@@ -99,7 +103,7 @@ test("writes a tombstone in the delete transaction with asset metadata", async (
   };
   const { db, collections } = createDb(asset);
 
-  assert.deepEqual(await deleteAssetRecord(db, "asset-1"), asset);
+  assert.deepEqual(await deleteAssetRecord(db, "asset-1", "admin-1"), asset);
   assert.equal(collections.get("assets").has("asset-1"), false);
   const tombstone = collections.get("discontinued_assets").get("asset-1");
   assert.equal(tombstone.assetId, "asset-1");
@@ -107,6 +111,29 @@ test("writes a tombstone in the delete transaction with asset metadata", async (
   assert.equal(tombstone.category, "Dining");
   assert.equal(tombstone.asset_type, "furniture");
   assert.ok(tombstone.discontinued_at);
+  const deletedAsset = collections.get("deletedAssets").get("asset-1");
+  assert.equal(deletedAsset.assetId, "asset-1");
+  assert.equal(deletedAsset.name, "Oak chair");
+  assert.equal(deletedAsset.category, "Dining");
+  assert.equal(deletedAsset.assetType, "furniture");
+  assert.equal(deletedAsset.deletedBy, "admin-1");
+  assert.ok(deletedAsset.deletedAt);
+});
+
+test("does not delete an asset when writing its deleted-assets tombstone fails", async () => {
+  const { db, collections } = createDb({
+    id: "asset-1",
+    name: "Oak chair",
+    asset_status: "not_available",
+  }, [], true, true);
+
+  await assert.rejects(
+    deleteAssetRecord(db, "asset-1", "admin-1"),
+    /Tombstone write failed/,
+  );
+  assert.equal(collections.get("assets").has("asset-1"), true);
+  assert.equal(collections.get("discontinued_assets").has("asset-1"), false);
+  assert.equal(collections.get("deletedAssets").has("asset-1"), false);
 });
 
 test("blocks deletion when an active managed project uses the published structure asset", async () => {
@@ -128,6 +155,7 @@ test("blocks deletion when an active managed project uses the published structur
   );
   assert.equal(collections.get("assets").has("asset-1"), true);
   assert.equal(collections.get("discontinued_assets").has("asset-1"), false);
+  assert.equal(collections.get("deletedAssets").has("asset-1"), false);
 });
 
 test("does not block deletion for submitted or approved snapshot-backed projects", async () => {
@@ -152,6 +180,7 @@ test("does not block deletion for submitted or approved snapshot-backed projects
   await deleteAssetRecord(db, "asset-1");
   assert.equal(collections.get("assets").has("asset-1"), false);
   assert.equal(collections.get("discontinued_assets").has("asset-1"), true);
+  assert.equal(collections.get("deletedAssets").has("asset-1"), true);
 });
 
 test("fails closed until project asset indexes have been backfilled", async () => {

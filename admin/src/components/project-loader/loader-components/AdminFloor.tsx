@@ -432,7 +432,7 @@ export default function AdminFloor({
         (selectedMaterialUnavailable
             ? {
                 id: selectedMaterialId ?? "unavailable-finish",
-                name: "Asset no longer available",
+                name: "Neutral fallback",
                 category: "flooring" as const,
                 pricePerSquareMeter: 0,
                 color: "#d7dce2",
@@ -684,21 +684,6 @@ export default function AdminFloor({
                         side={DoubleSide}
                     />
                 </mesh>
-            )}
-            {selectedMaterialUnavailable && labelAnchor && (
-                <Html
-                    position={[
-                        labelAnchor.point.x,
-                        floorY + 0.05,
-                        labelAnchor.point.z
-                    ]}
-                    center
-                    style={{ pointerEvents: "none", whiteSpace: "nowrap" }}
-                >
-                    <span className="rounded bg-zinc-800/90 px-2 py-1 text-[11px] font-semibold text-white">
-                        Asset no longer available
-                    </span>
-                </Html>
             )}
             {face?.separators.map(separator => {
                 if (!geometryBounds) return null;

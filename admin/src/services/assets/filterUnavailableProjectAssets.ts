@@ -5,22 +5,7 @@ import {
 
 import { db } from "@/firebase/firebase";
 import type { SavedProjectData } from "@/components/project-loader/ProjectTypes";
-
-const LOCAL_ASSET_IDS = new Set([
-  "d-sd01",
-  "w-sw02",
-  "w-sw03",
-  "test-chair",
-  "bed1",
-  "round-side-table",
-  "desk-for-room",
-  "test-tv-stand",
-  "test-sofa",
-  "chair2",
-  "floor-wood-oak",
-  "floor-ceramic-white",
-  "floor-concrete",
-]);
+import { LOCAL_PROJECT_ASSET_IDS } from "../../../../shared/localProjectAssetIds.mjs";
 
 interface AssetRecord {
   id: string;
@@ -36,10 +21,6 @@ function normalizeName(value: string): string {
 
 function isUnavailableStatus(status: string): boolean {
   return status.trim().toLowerCase() === "not_available";
-}
-
-function isLocalAsset(assetId: string): boolean {
-  return LOCAL_ASSET_IDS.has(assetId);
 }
 
 export async function filterUnavailableProjectAssets(
@@ -70,7 +51,8 @@ export async function filterUnavailableProjectAssets(
     assetsById.set(asset.id, asset);
   }
 
-  const unavailableIds = new Set<string>();
+  // Keep missing references for the deleted-assets reminder; hide discontinued catalog items.
+  const unavailableCatalogIds = new Set<string>();
   const unavailableCostNames = new Map<string, Set<string>>();
   const referencedIds = new Set<string>([
     ...projectData.furniture.map((item) => item.assetId),
@@ -86,13 +68,13 @@ export async function filterUnavailableProjectAssets(
     const asset = assetsById.get(assetId);
     const unavailable = asset
       ? isUnavailableStatus(asset.status)
-      : !isLocalAsset(assetId);
+      : !LOCAL_PROJECT_ASSET_IDS.has(assetId);
 
     if (!unavailable) {
       continue;
     }
 
-    unavailableIds.add(assetId);
+    if (asset) unavailableCatalogIds.add(assetId);
 
     if (asset?.name) {
       const category =
@@ -115,17 +97,17 @@ export async function filterUnavailableProjectAssets(
   const filteredProjectData: SavedProjectData = {
     ...projectData,
     furniture: projectData.furniture.filter(
-      (item) => !unavailableIds.has(item.assetId)
+      (item) => !unavailableCatalogIds.has(item.assetId)
     ),
     doors: projectData.doors.filter(
-      (item) => !unavailableIds.has(item.assetId)
+      (item) => !unavailableCatalogIds.has(item.assetId)
     ),
     windows: projectData.windows.filter(
-      (item) => !unavailableIds.has(item.assetId)
+      (item) => !unavailableCatalogIds.has(item.assetId)
     ),
     floorFinishes: Object.fromEntries(
       Object.entries(projectData.floorFinishes).filter(
-        ([, assetId]) => !unavailableIds.has(assetId)
+        ([, assetId]) => !unavailableCatalogIds.has(assetId)
       )
     ),
     wallFinishes: Object.fromEntries(
@@ -133,7 +115,7 @@ export async function filterUnavailableProjectAssets(
         regionId,
         Object.fromEntries(
           Object.entries(finishes).filter(
-            ([, assetId]) => !unavailableIds.has(assetId)
+            ([, assetId]) => !unavailableCatalogIds.has(assetId)
           )
         ),
       ])

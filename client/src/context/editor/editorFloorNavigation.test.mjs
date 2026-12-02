@@ -19,7 +19,6 @@ const { initialState } = await import("./initialState.ts");
 const { isProjectDeadlineExemptAction } = await import("./editorActions.ts");
 const { createEditorSnapshot, restoreEditorSnapshot } = await import("./EditorHistory.ts");
 const { syncEditorFloor } = await import("./editorReducer.ts");
-const { canRemoveUnavailableAsset } = await import("../../scene/unavailableAssetRemoval.ts");
 const { collectProjectAssetIds } = await import("../../../../shared/projectAssetIds.mjs");
 const { getWallPaintSections } = await import("../../../../shared/wallPaintSeparators.ts");
 
@@ -203,47 +202,6 @@ test("discontinued removal does not change legacy editor state", () => {
         type: "REMOVE_DISCONTINUED_ASSET",
         payload: { assetId: "chair-1" }
     }), state);
-});
-
-test("unavailable-item X is limited to editable admin-managed live views with a removal action", () => {
-    const permission = {
-        workflowType: "admin-managed",
-        hasRemoveAction: true,
-        viewOnly: false,
-        projectLocked: false,
-        walkthroughMode: false,
-        assetResolutionMode: "live"
-    };
-
-    assert.equal(canRemoveUnavailableAsset(permission), true);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        hasRemoveAction: false
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        workflowType: "legacy"
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        viewOnly: true
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        projectLocked: true
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        walkthroughMode: true
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        assetResolutionMode: "submitted"
-    }), false);
-    assert.equal(canRemoveUnavailableAsset({
-        ...permission,
-        assetResolutionMode: "approved"
-    }), false);
 });
 
 test("targeted furniture removal preserves matching placements and restores in one editor snapshot", () => {

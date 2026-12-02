@@ -10,7 +10,6 @@ import {
     normalizeAdminWindowModel
 } from "./AdminElementModelUtils";
 import { disposeClonedMaterials } from "@/lib/disposeClonedMaterials";
-import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
 
 interface AdminWindowProps {
     window: SavedWindow;
@@ -196,16 +195,7 @@ export default function AdminWindow({
             window.assetId
         );
 
-        return (
-            <AdminUnavailableAssetPlaceholder
-                itemId={window.id}
-                position={window.position}
-                rotationY={window.rotationY}
-                width={window.width}
-                depth={window.depth}
-                height={window.height}
-            />
-        );
+        return null;
     }
 
     return (

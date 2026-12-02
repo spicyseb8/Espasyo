@@ -1,0 +1,15 @@
+export const LOCAL_PROJECT_ASSET_IDS = new Set([
+  "d-sd01",
+  "w-sw02",
+  "w-sw03",
+  "test-chair",
+  "bed1",
+  "round-side-table",
+  "desk-for-room",
+  "test-tv-stand",
+  "test-sofa",
+  "chair2",
+  "floor-wood-oak",
+  "floor-ceramic-white",
+  "floor-concrete",
+]);

@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronDown, Download, FolderOpen, LockKeyhole, Undo2, Redo2
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { collectProjectAssetIds } from "../../../../shared/projectAssetIds.mjs";
+import DeletedAssetsReminder from "./DeletedAssetsReminder";
 
 import useEditor from "../../context/editor/useEditor";
 import { calculateCostEstimate } from "../../engine/cost/CostEstimator";
@@ -15,6 +16,7 @@ import {
 } from "../../engine/cost/ProjectBudget";
 import type { CostCategory } from "../../engine/cost/CostTypes";
 import type { DiscontinuedProjectAsset } from "../../services/clientProjectWorkflow";
+import type { DeletedProjectAsset } from "../../../../shared/deletedProjectAssets.mjs";
 import ProjectPanel from "../Workspace/panels/ProjectPanel";
 
 const CATEGORY_LABELS: Record<CostCategory, string> = {
@@ -47,6 +49,9 @@ interface Props {
     viewOnlyTitle?: string;
     savedEstimate?: CostEstimate | null;
     discontinuedAssets?: DiscontinuedProjectAsset[];
+    deletedProjectAssets?: DeletedProjectAsset[];
+    deletedAssetsProjectId: string;
+    deletedAssetsUserId?: string;
 }
 
 export default function Topbar({
@@ -54,7 +59,10 @@ export default function Topbar({
     onProjectClick,
     viewOnlyTitle = "",
     savedEstimate = null,
-    discontinuedAssets: initialDiscontinuedAssets = []
+    discontinuedAssets: initialDiscontinuedAssets = [],
+    deletedProjectAssets = [],
+    deletedAssetsProjectId,
+    deletedAssetsUserId
 }: Props) {
     const { state, dispatch, undo, redo, canUndo, canRedo, viewOnly } = useEditor();
 
@@ -287,6 +295,13 @@ export default function Topbar({
                     </button>
                 </div>
                 )}
+
+                <DeletedAssetsReminder
+                    key={`${deletedAssetsUserId ?? ""}:${deletedAssetsProjectId}`}
+                    assets={deletedProjectAssets}
+                    projectId={deletedAssetsProjectId}
+                    userId={deletedAssetsUserId}
+                />
 
                 <div className="cost-estimator" ref={dropdownRef}>
                     <button

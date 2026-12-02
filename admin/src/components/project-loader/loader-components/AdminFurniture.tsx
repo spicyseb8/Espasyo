@@ -6,7 +6,6 @@ import type { SavedFurniture } from "../ProjectTypes";
 import AdminModelErrorBoundary from "./AdminModelErrorBoundary";
 import { useEffect } from "react";
 import { disposeClonedMaterials } from "@/lib/disposeClonedMaterials";
-import AdminUnavailableAssetPlaceholder from "./AdminUnavailableAssetPlaceholder";
 
 interface AdminFurnitureProps {
     furniture: SavedFurniture;
@@ -32,16 +31,7 @@ export default function AdminFurniture({
         );
         onAssetError(asset.id);
 
-        return (
-            <AdminUnavailableAssetPlaceholder
-                itemId={furniture.id}
-                position={furniture.position}
-                rotationY={furniture.rotationY}
-                width={furniture.width}
-                depth={furniture.depth}
-                height={furniture.height}
-            />
-        );
+        return null;
     }
 
     return (

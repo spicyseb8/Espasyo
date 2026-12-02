@@ -814,7 +814,7 @@ router.delete(
     }
 
     try {
-      const asset = await deleteAssetRecord(adminDb, assetId);
+      const asset = await deleteAssetRecord(adminDb, assetId, req.adminUser.uid);
       try {
         await notifyProjectsOfDiscontinuedAsset(adminDb, { ...asset, assetId });
       } catch (notificationError) {
