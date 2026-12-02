@@ -2,6 +2,10 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Separator } from "@/components/ui/separator";
 import TopBar from "@/components/layout/TopBar";
 import Navigation from "@/components/layout/Navigation";
+import {
+  getAdminPagePath,
+  type AdminPage,
+} from "@/lib/adminPageRoutes";
 
 interface DashboardLayoutProps {
   children: (selectedPage: string) => React.ReactNode;
@@ -14,8 +18,8 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
   const tabs = ["dashboard", "customers", "employees", "furniture", "floors", "walls", "projects"];
   const selectedPage = tabs.includes(requestedTab || "") ? requestedTab as string : "dashboard";
 
-  const handlePageChange = (page: string) => {
-    navigate(page === "dashboard" ? "/" : `/?tab=${page}`);
+  const handlePageChange = (page: AdminPage) => {
+    navigate(getAdminPagePath(page));
   };
 
   return (

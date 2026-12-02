@@ -1144,6 +1144,10 @@ export default function ProjectPanel({ open }: Props) {
                         ? { maximumBudget: state.projectBudget }
                         : {})
                 };
+                projectMetadata.designAssetIds = collectProjectAssetIds(
+                    projectData,
+                    interiorData
+                );
                 await uploadString(
                     interiorJsonRef,
                     JSON.stringify(interiorData, null, 2),

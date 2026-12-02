@@ -81,7 +81,11 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { deleteAsset } from "@/services/assets/deleteAsset";
+import {
+  deleteAsset,
+  getAssetProjectUsage,
+  type AssetProjectUsage,
+} from "@/services/assets/deleteAsset";
 import { removeCachedDoorWindowAsset } from "@/services/assets/FirebaseDoorWindowLibrary";
 import { removeCachedFloorMaterial } from "@/services/assets/floorsload";
 import { removeCachedFurnitureAsset } from "@/services/assets/furnitureload";
@@ -165,6 +169,25 @@ async function getAssetsByType(type: AssetType): Promise<Asset[]> {
   return getFloorAssets();
 }
 
+async function loadAllAssetProjectUsage(
+  assetId: string,
+  onPage: (projects: AssetProjectUsage[], indexComplete: boolean) => void,
+  shouldContinue: () => boolean,
+) {
+  const projects: AssetProjectUsage[] = [];
+  let cursor: string | undefined;
+  let indexComplete = false;
+
+  do {
+    const page = await getAssetProjectUsage(assetId, { cursor, limit: 100 });
+    if (!shouldContinue()) return;
+    projects.push(...page.projects);
+    indexComplete = page.indexComplete;
+    onPage([...projects], indexComplete);
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor && shouldContinue());
+}
+
 type FormErrors = Partial<
   Record<"name" | "price" | "length" | "width" | "pattern", string>
 >;
@@ -197,7 +220,7 @@ function FormSection({
   children: ReactNode;
 }) {
   return (
-    <section className="space-y-4 border-b border-border py-6 last:border-b-0">
+    <section className="space-y-3 border-b border-border py-4 last:border-b-0">
       <div>
         <h4 className="text-sm font-semibold">{title}</h4>
         {description && (
@@ -223,7 +246,7 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="min-w-0 space-y-2">
+    <div className="min-w-0 space-y-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
         {label}
       </label>
@@ -288,9 +311,20 @@ export default function AssetLibrary({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [projectsUsingAsset, setProjectsUsingAsset] = useState<
+    AssetProjectUsage[]
+  >([]);
+  const [projectUsageLoading, setProjectUsageLoading] = useState(false);
+  const [projectUsageError, setProjectUsageError] = useState<string | null>(
+    null,
+  );
+  const [projectUsageIndexComplete, setProjectUsageIndexComplete] = useState<
+    boolean | null
+  >(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createNotice, setCreateNotice] = useState("");
 
+  const deleteAssetId = selectedAsset?.id;
   const assetsPerPage = 20;
 
   const selectedPreviewAsset = useMemo(() => {
@@ -329,6 +363,46 @@ export default function AssetLibrary({
     editLength,
     editWidth,
   ]);
+
+  useEffect(() => {
+    if (
+      (!deleteConfirmOpen && detailPage !== 2) ||
+      typeof deleteAssetId !== "string"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    setProjectsUsingAsset([]);
+    setProjectUsageLoading(true);
+    setProjectUsageError(null);
+    setProjectUsageIndexComplete(null);
+
+    void loadAllAssetProjectUsage(
+      deleteAssetId,
+      (projects, indexComplete) => {
+        if (cancelled) return;
+        setProjectsUsingAsset(projects);
+        setProjectUsageIndexComplete(indexComplete);
+      },
+      () => !cancelled,
+    )
+      .catch((usageError: unknown) => {
+        if (!cancelled) {
+          setProjectUsageError(
+            usageError instanceof Error
+              ? usageError.message
+              : "Unable to load project usage.",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setProjectUsageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deleteAssetId, deleteConfirmOpen, detailPage]);
 
   //==================================================
   // LOAD ASSETS
@@ -1496,7 +1570,7 @@ export default function AssetLibrary({
                     )}
 
                     <FormSection title="Availability">
-                      <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-4">
+                      <div className="flex items-center justify-between gap-4 rounded-lg border border-border p-3">
                         <div>
                           <p className="text-sm font-medium">
                             {editStatus === "available" ? "Available" : "Not available"}
@@ -1533,6 +1607,62 @@ export default function AssetLibrary({
                             }`}
                           />
                         </button>
+                      </div>
+                    </FormSection>
+
+                    <FormSection
+                      title={
+                        projectUsageLoading || projectUsageError
+                          ? "Currently Used In"
+                          : `Currently Used In (${projectsUsingAsset.length} ${
+                              projectsUsingAsset.length === 1
+                                ? "Project"
+                                : "Projects"
+                            })`
+                      }
+                    >
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-2.5 text-sm text-amber-950">
+                        {projectUsageIndexComplete === false && (
+                          <p role="status" className="mb-2 text-xs text-amber-800">
+                            The project usage index is incomplete, so this list
+                            may not include every project.
+                          </p>
+                        )}
+
+                        {projectUsageLoading ? (
+                          <div className="flex items-center gap-2 text-xs text-amber-900">
+                            <span
+                              aria-hidden="true"
+                              className="h-4 w-4 animate-spin rounded-full border-2 border-amber-700 border-t-transparent"
+                            />
+                            Loading project usage...
+                          </div>
+                        ) : projectUsageError ? (
+                          <p role="alert" className="text-xs text-destructive">
+                            Unable to load project usage: {projectUsageError}
+                          </p>
+                        ) : projectsUsingAsset.length === 0 ? (
+                          <p className="text-xs text-amber-900">
+                            This asset is not currently used in any client
+                            projects.
+                          </p>
+                        ) : (
+                          <ul className="max-h-24 space-y-1 overflow-y-auto">
+                            {projectsUsingAsset.map((project) => (
+                              <li
+                                key={project.projectId}
+                                className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-amber-200 pb-1 last:border-b-0 last:pb-0"
+                              >
+                                <span className="font-medium">
+                                  {project.clientName} · {project.projectName}
+                                </span>
+                                <span className="text-xs text-amber-800">
+                                  {project.usedIn.join(", ")}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     </FormSection>
                   </fieldset>
@@ -1627,10 +1757,58 @@ export default function AssetLibrary({
             <AlertDialogTitle>Delete this asset?</AlertDialogTitle>
             <AlertDialogDescription>
               <strong>{selectedAsset?.name}</strong> and its stored files will be
-              permanently deleted. Saved projects that reference it will omit
-              the deleted asset when they are loaded.
+              permanently deleted. Projects below currently reference this
+              asset. Saved project data is not rewritten; unavailable assets may
+              be omitted or shown as placeholders when loaded.
             </AlertDialogDescription>
           </AlertDialogHeader>
+
+          <div className="space-y-2 text-sm">
+            {projectUsageIndexComplete === false && (
+              <p role="status" className="text-amber-700">
+                The project usage index is incomplete, so this list may not
+                include every project.
+              </p>
+            )}
+
+            {projectUsageLoading && (
+              <p className="text-muted-foreground">
+                Loading projects using this asset...
+              </p>
+            )}
+
+            {projectUsageError && (
+              <p role="alert" className="text-destructive">
+                Unable to load project usage: {projectUsageError}
+              </p>
+            )}
+
+            {!projectUsageLoading &&
+              !projectUsageError &&
+              projectsUsingAsset.length === 0 && (
+                <p className="text-muted-foreground">
+                  No projects using this asset were found.
+                </p>
+              )}
+
+            {projectsUsingAsset.length > 0 && (
+              <ul className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2">
+                {projectsUsingAsset.map((project) => (
+                  <li
+                    key={project.projectId}
+                    className="flex flex-wrap justify-between gap-x-3 gap-y-1"
+                  >
+                    <span>
+                      {project.clientName} · {project.projectName}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {project.usedIn.join(", ")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
           {deleteError && (
             <p role="alert" className="text-sm text-destructive">

@@ -21,12 +21,24 @@ const result = await backfillProjectAssetIndexes({
 
 console.log(`Mode: ${apply ? "apply" : "dry-run"}`);
 console.log(`Projects scanned: ${result.projectsScanned}`);
+console.log(`Projects covered: ${result.projectsCovered}`);
 console.log(`Indexes updated: ${result.projectsUpdated}`);
-if (!apply) console.log(`Indexes that would be updated: ${result.projectsWouldUpdate}`);
-console.log(`Skipped: ${result.skipped}`);
+for (const project of result.projectReports) {
+  console.log(
+    `${project.projectId} | ${project.workflowType}/${project.projectStatus} | ` +
+    `asset IDs ${project.oldAssetIdCount} -> ${project.newAssetIdCount} | ` +
+    `published structure ${project.oldPublishedStructureAssetIdCount} -> ` +
+    `${project.newPublishedStructureAssetIdCount}`,
+  );
+}
+console.log(`Projects skipped: ${result.skipped}`);
 if (result.errors.length) {
-  console.log("Projects that need attention:");
+  console.log("Skipped project reasons:");
   for (const project of result.errors) {
-    console.log(`  ${project.projectName} (${project.projectId}): ${project.reason}`);
+    console.log(
+      `  ${project.projectId} | ${project.workflowType}/${project.projectStatus} | ` +
+      `asset IDs ${project.oldAssetIdCount} -> ${project.newAssetIdCount ?? "unknown"} | ` +
+      `${project.reason}`,
+    );
   }
 }

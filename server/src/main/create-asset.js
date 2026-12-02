@@ -12,6 +12,7 @@ import { createFurniturePreviewRenderer } from "../assets/render-furniture-previ
 import { buildAssetUpdate } from "./asset-update.js";
 import { deleteAssetRecord } from "./asset-deletion.js";
 import { notifyProjectsOfDiscontinuedAsset } from "./asset-discontinuation-notifications.js";
+import { listProjectsUsingAsset } from "./asset-project-usage.js";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids } from "./notification-service.js";
 
@@ -696,6 +697,103 @@ router.put(
       return res.status(500).json({
         success: false,
         message: "Failed to update asset.",
+      });
+    }
+  },
+);
+
+router.get(
+  "/assets/:assetId/project-usage",
+  requireRole("admin", "superadmin"),
+  async (req, res) => {
+    const assetId =
+      typeof req.params.assetId === "string" ? req.params.assetId.trim() : "";
+    if (!assetId) {
+      return res.status(400).json({
+        success: false,
+        message: "Asset ID is required.",
+      });
+    }
+
+    const rawLimit = req.query.limit;
+    let limit = 50;
+    if (rawLimit !== undefined) {
+      if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit)) {
+        return res.status(400).json({
+          success: false,
+          message: "Project usage limit must be a positive integer.",
+        });
+      }
+      limit = Number(rawLimit);
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        return res.status(400).json({
+          success: false,
+          message: "Project usage limit must be a positive integer.",
+        });
+      }
+      limit = Math.min(limit, 100);
+    }
+
+    const cursor = req.query.cursor;
+    if (cursor !== undefined && typeof cursor !== "string") {
+      return res.status(400).json({
+        success: false,
+        message: "Project usage cursor is invalid.",
+      });
+    }
+
+    try {
+      const [usage, indexStateSnapshot] = await Promise.all([
+        listProjectsUsingAsset({
+          db: adminDb,
+          assetId,
+          limit,
+          cursor,
+        }),
+        adminDb.collection("systemMigrations").doc("project-asset-indexes").get(),
+      ]);
+      const ownerIds = [...new Set(
+        usage.projects.map(project => project.ownerId).filter(Boolean),
+      )];
+      const userSnapshots = ownerIds.length
+        ? await adminDb.getAll(
+          ...ownerIds.map(ownerId => adminDb.collection("users").doc(ownerId)),
+        )
+        : [];
+      const clientNames = new Map(
+        userSnapshots.map((snapshot, index) => {
+          const user = snapshot.exists ? snapshot.data() ?? {} : {};
+          const name =
+            typeof user.full_name === "string" && user.full_name.trim()
+              ? user.full_name.trim()
+              : typeof user.name === "string" && user.name.trim()
+                ? user.name.trim()
+                : "Unknown User";
+          return [ownerIds[index], name];
+        }),
+      );
+
+      return res.json({
+        success: true,
+        projects: usage.projects.map(project => ({
+          ...project,
+          clientName: clientNames.get(project.ownerId) ?? "Unknown User",
+        })),
+        nextCursor: usage.nextCursor,
+        indexComplete:
+          indexStateSnapshot.data()?.assetIndexCoverage === "all-v2",
+      });
+    } catch (error) {
+      if (error?.statusCode === 400) {
+        return res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+      }
+      console.error("Project usage lookup failed:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Failed to load projects using this asset.",
       });
     }
   },

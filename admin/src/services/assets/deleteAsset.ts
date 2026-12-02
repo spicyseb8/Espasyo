@@ -1,5 +1,33 @@
 import { auth } from "@/firebase/firebase";
-import { API_BASE_URL } from "./projectApi";
+import { API_BASE_URL, projectApi } from "./projectApi";
+
+export interface AssetProjectUsage {
+  projectId: string;
+  projectName: string;
+  ownerId: string;
+  clientName: string;
+  projectStatus: string | null;
+  usedIn: ("published structure" | "client design")[];
+}
+
+export interface AssetProjectUsagePage {
+  projects: AssetProjectUsage[];
+  nextCursor: string | null;
+  indexComplete: boolean;
+}
+
+export async function getAssetProjectUsage(
+  assetId: string,
+  options: { cursor?: string; limit?: number } = {},
+): Promise<AssetProjectUsagePage> {
+  const search = new URLSearchParams({
+    limit: String(options.limit ?? 100),
+  });
+  if (options.cursor) search.set("cursor", options.cursor);
+  return projectApi<AssetProjectUsagePage>(
+    `/assets/${encodeURIComponent(assetId)}/project-usage?${search}`,
+  );
+}
 
 export async function deleteAsset(assetId: string): Promise<void> {
   const user = auth.currentUser;

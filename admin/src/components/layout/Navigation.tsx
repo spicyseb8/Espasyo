@@ -7,10 +7,11 @@ import {
   NavigationMenuList,
   NavigationMenuTrigger,
 } from "@/components/ui/navigation-menu";
+import type { AdminPage } from "@/lib/adminPageRoutes";
 
 interface NavigationProps {
   selectedPage: string;
-  onPageChange: (page: string) => void;
+  onPageChange: (page: AdminPage) => void;
 }
 
 export default function Navigation({ selectedPage, onPageChange }: NavigationProps) {

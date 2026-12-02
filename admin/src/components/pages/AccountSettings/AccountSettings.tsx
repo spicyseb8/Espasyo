@@ -1,6 +1,6 @@
 import {
   useParams,
-  useNavigate,
+  Link,
 } from "react-router-dom";
 
 import {
@@ -38,6 +38,7 @@ import {
 import { auth } from "@/firebase/firebase";
 import { API_BASE_URL } from "@/services/assets/projectApi";
 import { useAuth } from "@/context/AuthContext";
+import { getAdminPagePath } from "@/lib/adminPageRoutes";
 
 import AccountTab from "./AccountTab";
 import ProjectsTab from "./ProjectsTab";
@@ -79,8 +80,6 @@ export default function AccountSettings({
     id,
   } = useParams();
 
-  const navigate =
-    useNavigate();
   const { role } = useAuth();
 
 
@@ -110,8 +109,8 @@ export default function AccountSettings({
 
   const listPath =
     type === "user"
-      ? "/customers"
-      : "/employees";
+      ? getAdminPagePath("customers")
+      : getAdminPagePath("employees");
 
 
   //==================================================
@@ -295,10 +294,7 @@ export default function AccountSettings({
               <BreadcrumbItem>
 
                 <BreadcrumbLink
-                  className="cursor-pointer"
-                  onClick={() =>
-                    navigate(listPath)
-                  }
+                  render={<Link to={listPath} />}
                 >
 
                   {listLabel}

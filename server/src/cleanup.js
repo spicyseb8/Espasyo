@@ -2,41 +2,41 @@
 import { getApp } from "firebase-admin/app";
 import { adminAuth, adminDb, adminStorage } from "./firebase-admin.js";
 import {
-  isAccountIdCounter,
   isProtectedSuperadminDocument,
-  isProjectUserStoragePath,
   parseResetOptions,
-  RESET_STORAGE_PREFIXES,
 } from "./cleanup-plan.js";
 
 // ============================================================
-// ESPASYO FULL APPLICATION DATA RESET
+// ESPASYO PROJECT DATA RESET
 // ============================================================
 
-// Global asset records and their counters must remain usable after the reset.
 const PRESERVED_COLLECTIONS = new Set([
+  "users",
+  "adminEmployees",
   "assets",
   "systemCounters",
+  "idCounters",
+  "systemMigrations",
+  "assetUsageLocks",
+  "discontinued_assets",
 ]);
 
 const DELETE_COLLECTIONS = new Set([
-  "users",
-  "adminEmployees",
-
   "projects",
-  "idCounters",
   "adminManagedFloorPlanDrafts",
   "adminManagedProjectAssignments",
-
   "projectActivity",
   "projectSubmissions",
   "projectVersions",
   "adminComments",
-
-  // Notifications
   "notificationCounters",
   "notificationEventKeys",
   "notifications",
+]);
+
+const STORAGE_PREFIXES_TO_DELETE = Object.freeze([
+  "projects/",
+  "adminManagedFloorPlanDrafts/",
 ]);
 
 // ============================================================
@@ -49,19 +49,6 @@ function printSection(title) {
   console.log("=".repeat(70));
 }
 
-async function getAllAuthUsers() {
-  const users = [];
-  let pageToken;
-
-  do {
-    const result = await adminAuth.listUsers(1000, pageToken);
-    users.push(...result.users);
-    pageToken = result.pageToken;
-  } while (pageToken);
-
-  return users;
-}
-
 async function getRootCollections() {
   return await adminDb.listCollections();
 }
@@ -69,6 +56,47 @@ async function getRootCollections() {
 async function countDocuments(collectionRef) {
   const snapshot = await collectionRef.get();
   return snapshot.size;
+}
+
+async function countDescendantDocuments(documentRef) {
+  let count = 0;
+  const subcollections = await documentRef.listCollections();
+
+  for (const subcollection of subcollections) {
+    const snapshot = await subcollection.get();
+    count += snapshot.size;
+
+    for (const document of snapshot.docs) {
+      count += await countDescendantDocuments(document.ref);
+    }
+  }
+
+  return count;
+}
+
+async function countOrphanNotificationRecipients() {
+  const [notifications, recipients] = await Promise.all([
+    adminDb.collection("notifications").get(),
+    adminDb.collectionGroup("recipients").get(),
+  ]);
+  const notificationIds = new Set(notifications.docs.map(document => document.id));
+
+  return recipients.docs.filter(document => {
+    const path = document.ref.path.split("/");
+    return path.length === 4 &&
+      path[0] === "notifications" &&
+      path[2] === "recipients" &&
+      !notificationIds.has(path[1]);
+  }).length;
+}
+
+async function inspectStorage() {
+  printSection("STORAGE INVENTORY");
+
+  for (const prefix of STORAGE_PREFIXES_TO_DELETE) {
+    const [files] = await adminStorage.getFiles({ prefix });
+    console.log(`  ${prefix}: ${files.length} objects to delete`);
+  }
 }
 
 // ============================================================
@@ -127,9 +155,7 @@ async function inspectFirestore() {
 
     let status;
 
-    if (name === "systemCounters") {
-      status = "PARTIAL - account ID counters deleted";
-    } else if (PRESERVED_COLLECTIONS.has(name)) {
+    if (PRESERVED_COLLECTIONS.has(name)) {
       status = "PRESERVE";
     } else if (DELETE_COLLECTIONS.has(name)) {
       status = "DELETE CANDIDATE";
@@ -171,71 +197,35 @@ async function inspectFirestore() {
 }
 
 // ============================================================
-// AUTHENTICATION DELETION PLAN
-// ============================================================
-
-async function inspectAuthentication(superadmin) {
-  printSection("AUTHENTICATION PLAN");
-
-  const users = await getAllAuthUsers();
-
-  const protectedUsers = users.filter(
-    user => user.uid === superadmin.uid,
-  );
-
-  const usersToDelete = users.filter(
-    user => user.uid !== superadmin.uid,
-  );
-
-  if (protectedUsers.length !== 1) {
-    throw new Error(
-      "The verified superadmin Auth account was not found exactly once.",
-    );
-  }
-
-  console.log(`Total Auth accounts: ${users.length}`);
-  console.log("Superadmin Auth accounts preserved: 1");
-  console.log(`Auth accounts to delete: ${usersToDelete.length}`);
-
-  return {
-    usersToDelete,
-  };
-}
-
-// ============================================================
 // FIRESTORE DELETION PLAN
 // ============================================================
 
-async function inspectDeletionPlan(inventory, superadmin) {
+async function inspectDeletionPlan(
+  inventory,
+  superadmin,
+  includeDescendantCounts,
+) {
   printSection("FIRESTORE DELETION PLAN");
 
   const deletionPlan = [];
   let totalDocuments = 0;
+  let totalDescendantDocuments = 0;
 
   for (const collection of inventory) {
-    if (
-      !DELETE_COLLECTIONS.has(collection.name) &&
-      collection.name !== "systemCounters"
-    ) {
-      continue;
-    }
+    if (!DELETE_COLLECTIONS.has(collection.name)) continue;
 
     const snapshot = await collection.ref.get();
     const documents = [];
+    let descendantDocuments = 0;
 
     for (const document of snapshot.docs) {
-      if (
-        collection.name === "systemCounters" &&
-        !isAccountIdCounter(document.id)
-      ) {
-        continue;
-      }
+      const data = document.data();
 
       if (
         isProtectedSuperadminDocument(
           collection.name,
           document.id,
-          document.data(),
+          data,
           superadmin,
         )
       ) {
@@ -243,68 +233,48 @@ async function inspectDeletionPlan(inventory, superadmin) {
       }
 
       documents.push(document.ref);
+      if (includeDescendantCounts) {
+        descendantDocuments += await countDescendantDocuments(document.ref);
+      }
     }
 
     deletionPlan.push({
-      name: collection.name === "systemCounters"
-        ? "systemCounters/account-*"
-        : collection.name,
+      name: collection.name,
       documents,
     });
 
     totalDocuments += documents.length;
+    totalDescendantDocuments += descendantDocuments;
 
     console.log(
       `  ${collection.name}: ${documents.length} documents to delete`
     );
+
+    if (includeDescendantCounts) {
+      console.log(
+        `    Descendant documents to delete recursively: ${descendantDocuments}`
+      );
+    }
   }
 
   console.log(
     `\nTotal root documents to delete: ${totalDocuments}`
   );
 
-  console.log(
-    "Nested subcollections: recursively deleted beneath selected documents"
-  );
+  if (includeDescendantCounts) {
+    console.log(
+      `Total descendant documents to delete recursively: ${totalDescendantDocuments}`
+    );
+    console.log(
+      `Total root and descendant documents to delete: ${totalDocuments + totalDescendantDocuments}`
+    );
+  }
 
   return {
     deletionPlan,
     totalDocuments,
+    totalDescendantDocuments,
   };
-}
-
-// ============================================================
-// DELETE FIREBASE AUTH USERS
-// ============================================================
-
-async function deleteAuthUsers(usersToDelete) {
-  printSection("DELETING FIREBASE AUTHENTICATION USERS");
-
-  let deleted = 0;
-  let failed = 0;
-
-  for (const user of usersToDelete) {
-    try {
-      await adminAuth.deleteUser(user.uid);
-      deleted++;
-
-      console.log("  Deleted one Auth account.");
-    } catch (error) {
-      failed++;
-
-      console.error("  Auth account deletion failed:", error.message);
-    }
-  }
-
-  console.log("\nAUTH DELETION SUMMARY");
-  console.log(`Deleted: ${deleted}`);
-  console.log(`Failed: ${failed}`);
-
-  if (failed > 0) {
-    throw new Error(
-      `${failed} Auth account(s) failed to delete.`
-    );
-  }
 }
 
 // ============================================================
@@ -315,82 +285,47 @@ async function deleteFirestoreDocuments(deletionPlan) {
   printSection("DELETING FIRESTORE DATA");
 
   let deleted = 0;
-  let failed = 0;
 
   for (const collection of deletionPlan) {
     console.log(`\nProcessing: ${collection.name}`);
 
     for (const documentRef of collection.documents) {
-      try {
-        // recursiveDelete removes the document and its subcollections.
-        await adminDb.recursiveDelete(documentRef);
+      // recursiveDelete removes the document and its subcollections.
+      await adminDb.recursiveDelete(documentRef);
 
-        deleted++;
+      deleted++;
 
-        console.log(`  DELETED: ${documentRef.path}`);
-      } catch (error) {
-        failed++;
-
-        console.error(
-          `  FAILED: ${documentRef.path}`,
-          error.message
-        );
-      }
+      console.log(`  DELETED: ${documentRef.path}`);
     }
   }
 
   console.log("\nFIRESTORE DELETION SUMMARY");
   console.log(`Deleted root documents: ${deleted}`);
-  console.log(`Failed root documents: ${failed}`);
-
-  if (failed > 0) {
-    throw new Error(
-      `${failed} Firestore document(s) failed to delete.`
-    );
-  }
 }
 
-// ============================================================
-// STORAGE PLAN AND DELETION
-// ============================================================
+async function deleteStorageObjects() {
+  printSection("DELETING PROJECT STORAGE");
 
-async function inspectStorage() {
-  printSection("PROJECT AND USER STORAGE PLAN");
-  const filesToDelete = [];
-
-  for (const prefix of RESET_STORAGE_PREFIXES) {
-    const [files] = await adminStorage.getFiles({ prefix });
-    const matchingFiles = files.filter(file =>
-      isProjectUserStoragePath(file.name),
-    );
-    filesToDelete.push(...matchingFiles);
-    console.log(`  ${prefix}: ${matchingFiles.length} objects to delete`);
-  }
-
-  console.log("  assets/: preserved");
-  return filesToDelete;
-}
-
-async function deleteStorageFiles(files) {
-  printSection("DELETING PROJECT AND USER STORAGE");
   let deleted = 0;
-  let failed = 0;
 
-  for (const file of files) {
-    try {
-      await file.delete({ ignoreNotFound: true });
+  for (const prefix of STORAGE_PREFIXES_TO_DELETE) {
+    const [files] = await adminStorage.getFiles({ prefix });
+    console.log(`\nProcessing Storage prefix: ${prefix}`);
+
+    for (const file of files) {
+      try {
+        await file.delete();
+      } catch (error) {
+        console.error(`  FAILED: ${file.name}`, error.message);
+        throw error;
+      }
+
       deleted++;
-    } catch (error) {
-      failed++;
-      console.error("Storage object deletion failed:", error.message);
+      console.log(`  DELETED: ${file.name}`);
     }
   }
 
-  console.log(`Deleted: ${deleted}`);
-  console.log(`Failed: ${failed}`);
-  if (failed > 0) {
-    throw new Error(`${failed} project/user Storage object(s) failed to delete.`);
-  }
+  console.log(`Deleted Storage objects: ${deleted}`);
 }
 
 // ============================================================
@@ -404,7 +339,7 @@ async function main() {
     adminStorage.name,
   );
 
-  console.log("\nESPASYO FULL APPLICATION DATA RESET");
+  console.log("\nESPASYO PROJECT DATA RESET");
   console.log("========================================");
 
   console.log(`Firebase project: ${projectId}`);
@@ -412,7 +347,8 @@ async function main() {
   console.log(`Mode: ${execute ? "LIVE EXECUTION" : "DRY RUN"}`);
 
   console.log(
-    `Preserved collections: assets and non-account system counters`,
+    "Preserved collections: users, adminEmployees, assets, systemCounters, " +
+    "idCounters, systemMigrations, assetUsageLocks, and discontinued_assets",
   );
 
   // 1. Verify the superadmin before planning any deletion.
@@ -421,21 +357,17 @@ async function main() {
   // 2. Inspect all root Firestore collections.
   const { inventory, unreviewed } = await inspectFirestore();
 
-  // 3. Inspect Firebase Authentication accounts.
-  const { usersToDelete } = await inspectAuthentication(superadmin);
-
-  // 4. Build the Firestore deletion plan.
+  // 3. Build the Firestore deletion plan.
   const { deletionPlan, totalDocuments } =
-    await inspectDeletionPlan(inventory, superadmin);
-  const storageFiles = await inspectStorage();
+    await inspectDeletionPlan(inventory, superadmin, !execute);
 
-  // 5. Show protected records.
+  // 4. Show protected records.
   printSection("PROTECTED FIRESTORE PROFILES");
 
   console.log(`  KEEP adminEmployees/${superadmin.documentId}`);
   console.log("  KEEP user profile documents associated with the same Auth UID");
 
-  // 6. Show preserved collections.
+  // 5. Show preserved collections.
   printSection("PRESERVED COLLECTIONS");
 
   for (const collection of inventory) {
@@ -446,18 +378,23 @@ async function main() {
     }
   }
 
-  // 7. Never allow live execution with unreviewed collections.
+  // 6. Never allow live execution with unreviewed collections.
   if (execute && unreviewed.length > 0) {
     throw new Error(
       "LIVE EXECUTION BLOCKED: Unreviewed Firestore collections remain."
     );
   }
 
-  // 8. Dry-run mode: stop without deleting anything.
+  // 7. Dry-run mode: stop without deleting anything.
   if (!execute) {
     printSection("DRY RUN COMPLETE");
 
     console.log("DRY RUN ONLY — NOTHING WAS DELETED.");
+    await inspectStorage();
+    console.log(
+      `Orphan notifications/*/recipients documents (missing parent notification): ` +
+      `${await countOrphanNotificationRecipients()}`
+    );
 
     console.log("\nReview every collection and count above.");
 
@@ -469,31 +406,29 @@ async function main() {
     return;
   }
 
-  // 9. Final confirmation summary.
+  // 8. Final confirmation summary.
   printSection("LIVE DELETION CONFIRMATION");
-
-  console.log(
-    `Auth accounts to delete: ${usersToDelete.length}`
-  );
 
   console.log(
     `Firestore root documents to delete: ${totalDocuments}`
   );
 
-  console.log("One verified superadmin account/profile will remain.");
-  console.log(`Project/user Storage objects to delete: ${storageFiles.length}`);
-  console.log("The global assets collection and assets/ Storage remain untouched.");
+  console.log(
+    `Storage prefixes to delete: ${STORAGE_PREFIXES_TO_DELETE.join(", ")}`
+  );
+  console.log("Users, Auth accounts, and employees will be preserved.");
+  console.log("Assets and all Storage objects outside the target prefixes will be preserved.");
 
-  // 10. Execute deletion.
+  // 9. Execute deletion.
   await deleteFirestoreDocuments(deletionPlan);
-  await deleteStorageFiles(storageFiles);
-  await deleteAuthUsers(usersToDelete);
+  await deleteStorageObjects();
 
   printSection("RESET COMPLETE");
 
-  console.log("Espasyo application data reset completed.");
-  console.log("Superadmin account preserved.");
-  console.log("Global asset catalog and asset ID counters preserved.");
+  console.log("Espasyo project data reset completed.");
+  console.log(
+    "Users, Auth accounts, employees, assets, and Storage outside the target prefixes were preserved.",
+  );
 }
 
 // ============================================================
