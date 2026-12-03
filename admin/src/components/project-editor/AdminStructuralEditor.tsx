@@ -3981,13 +3981,13 @@ export default function AdminStructuralEditor() {
                                         padding: "0 16px",
                                         border: "none",
                                         borderRadius: 9,
-                                        background: "#ff7a00",
+                                        background: "#18181b",
                                         color: "#ffffff",
                                         cursor: exitGuardSaving || savingAction !== null ? "default" : "pointer",
                                         fontSize: 14,
                                         fontWeight: 600,
                                         whiteSpace: "nowrap",
-                                        boxShadow: "0 2px 6px rgba(255, 122, 0, 0.18)"
+                                        boxShadow: "0 2px 6px rgba(24, 24, 27, 0.18)"
                                     }}
                                 >
                                     {exitGuardSaving || savingAction !== null ? "Saving..." : "Save Draft & Exit"}
