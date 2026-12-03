@@ -10,7 +10,7 @@ const OPENING_ASSETS: Asset[] = [
     {
         id: "opening-rectangle",
         name: "Rectangle Opening",
-        thumbnail: "",
+        thumbnail: "/images/RectangleOpeningPreview.jpg",
         model: "",
         type: "opening",
         price: 0,
@@ -19,7 +19,7 @@ const OPENING_ASSETS: Asset[] = [
     {
         id: "opening-arch",
         name: "Arch Opening",
-        thumbnail: "",
+        thumbnail: "/images/ArcOpeningPreview.jpg",
         model: "",
         type: "opening",
         price: 0,

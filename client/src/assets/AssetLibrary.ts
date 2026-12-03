@@ -41,7 +41,7 @@ export const AssetLibrary = {
         {
             id: "opening-rectangle",
             name: "Rectangle Opening",
-            thumbnail: "...",
+            thumbnail: "/images/RectangleOpeningPreview.jpg",
             model: "",
             type: BuildTool.Opening,
             price: 0,
@@ -50,7 +50,7 @@ export const AssetLibrary = {
         {
             id: "opening-arch",
             name: "Arch Opening",
-            thumbnail: "...",
+            thumbnail: "/images/ArcOpeningPreview.jpg",
             model: "",
             type: BuildTool.Opening,
             price: 0,
