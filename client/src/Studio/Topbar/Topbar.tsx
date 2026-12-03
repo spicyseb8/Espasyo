@@ -46,6 +46,8 @@ const formatCurrency = (amount: number, decimals = 2) =>
 interface Props {
     projectPanelOpen: boolean;
     onProjectClick: () => void;
+    showProjectMenu?: boolean;
+    showEstimate?: boolean;
     viewOnlyTitle?: string;
     savedEstimate?: CostEstimate | null;
     discontinuedAssets?: DiscontinuedProjectAsset[];
@@ -57,6 +59,8 @@ interface Props {
 export default function Topbar({
     projectPanelOpen,
     onProjectClick,
+    showProjectMenu = true,
+    showEstimate = true,
     viewOnlyTitle = "",
     savedEstimate = null,
     discontinuedAssets: initialDiscontinuedAssets = [],
@@ -127,16 +131,21 @@ export default function Topbar({
         return () => window.removeEventListener("espasyo-project-name-change", handleProjectNameChange);
     }, []);
 
-    const calculatedEstimate = useMemo(() => calculateCostEstimate(state), [state]);
-    const estimate = viewOnly
-        ? savedEstimate ?? calculatedEstimate
-        : calculatedEstimate;
-    const savedEstimateUnavailable = viewOnly && savedEstimate === null;
+    const estimate = useMemo(() => {
+        if (!showEstimate) return null;
+        const calculatedEstimate = calculateCostEstimate(state);
+        return viewOnly
+            ? savedEstimate ?? calculatedEstimate
+            : calculatedEstimate;
+    }, [savedEstimate, showEstimate, state, viewOnly]);
+    const savedEstimateUnavailable = showEstimate && viewOnly && savedEstimate === null;
     const budgetSummary = useMemo(
-        () => getProjectBudgetSummary(state.projectBudget, estimate.total),
-        [state.projectBudget, estimate.total]
+        () => estimate
+            ? getProjectBudgetSummary(state.projectBudget, estimate.total)
+            : null,
+        [estimate, state.projectBudget]
     );
-    const hasIncompleteEstimate = (estimate.incompleteItems?.length ?? 0) > 0;
+    const hasIncompleteEstimate = (estimate?.incompleteItems?.length ?? 0) > 0;
     const budgetStatusLabel = budgetSummary
         ? budgetSummary.status === "over"
             ? "Over Budget"
@@ -173,6 +182,7 @@ export default function Topbar({
     }, []);
 
     const handleDownloadReport = () => {
+        if (!estimate) return;
         try {
             downloadCostBreakdownPdf(estimate, projectName, routeProjectId);
 
@@ -238,8 +248,11 @@ export default function Topbar({
                 >
                     <ArrowLeft size={15} strokeWidth={1.75} />
                 </Link>
-                <div className="topbar-project-name" title={projectName || "Untitled project"}>
-                    {state.workflowType === "admin-managed" && (
+                <div
+                    className="topbar-project-name"
+                    title={viewOnlyTitle || projectName || "Untitled project"}
+                >
+                    {(viewOnly || state.workflowType === "admin-managed") && (
                         <LockKeyhole size={13} aria-hidden="true" />
                     )}
                     <span>{viewOnlyTitle || projectName || "Untitled project"}</span>
@@ -253,23 +266,25 @@ export default function Topbar({
 
             {/* Right — history, comments, estimate */}
             <div className="topbar-actions">
-                <div className="project-panel-container">
-                    <button
-                        type="button"
-                        className={`topbar-project-button${projectPanelOpen ? " active" : ""}`}
-                        onClick={onProjectClick}
-                        aria-label="Project panel"
-                        aria-pressed={projectPanelOpen}
-                        aria-expanded={projectPanelOpen}
-                        aria-controls="project-panel-dropdown"
-                        title="Project"
-                        disabled={state.walkthroughMode}
-                    >
-                        <FolderOpen size={16} strokeWidth={1.75} />
-                        <span>Project</span>
-                    </button>
-                    <ProjectPanel open={projectPanelOpen} />
-                </div>
+                {showProjectMenu && (
+                    <div className="project-panel-container">
+                        <button
+                            type="button"
+                            className={`topbar-project-button${projectPanelOpen ? " active" : ""}`}
+                            onClick={onProjectClick}
+                            aria-label="Project panel"
+                            aria-pressed={projectPanelOpen}
+                            aria-expanded={projectPanelOpen}
+                            aria-controls="project-panel-dropdown"
+                            title="Project"
+                            disabled={state.walkthroughMode}
+                        >
+                            <FolderOpen size={16} strokeWidth={1.75} />
+                            <span>Project</span>
+                        </button>
+                        <ProjectPanel open={projectPanelOpen} />
+                    </div>
+                )}
                 {!viewOnly && (
                 <div className="history-group" role="group" aria-label="History">
                     <button
@@ -303,7 +318,7 @@ export default function Topbar({
                     userId={deletedAssetsUserId}
                 />
 
-                <div className="cost-estimator" ref={dropdownRef}>
+                {estimate && <div className="cost-estimator" ref={dropdownRef}>
                     <button
                         type="button"
                         className="cost-estimator-button"
@@ -595,7 +610,7 @@ export default function Topbar({
                             )}
                         </div>
                     )}
-                </div>
+                </div>}
             </div>
         </header>
     );

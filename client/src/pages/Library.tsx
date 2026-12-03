@@ -13,6 +13,15 @@ import {
 } from "../engine/furniture/FurnitureCategory";
 import { type AssetFavoriteType } from "../context/AssetFavoritesContext";
 import { useAssetFavorites } from "../context/useAssetFavorites";
+import {
+  normalizeAssetCategoryKey,
+  normalizeAssetCategoryName,
+  uniqueAssetCategoryNames,
+} from "../../../shared/assetCategories";
+import {
+  buildFurnitureSidebarCategories,
+  matchesFurnitureCategory,
+} from "../../../shared/furnitureCategoryList";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -59,12 +68,7 @@ const CATEGORY_OPTIONS: Record<
   Division,
   { value: string; label: string }[]
 > = {
-  furniture: [
-    { value: "all", label: "All" },
-    ...FURNITURE_CATEGORY_SECTIONS.map(
-      ({ category: value, title: label }) => ({ value, label }),
-    ),
-  ],
+  furniture: [{ value: "all", label: "All" }],
   floors: [
     { value: "all", label: "All" },
     { value: "Wood", label: "Wood" },
@@ -73,6 +77,8 @@ const CATEGORY_OPTIONS: Record<
   ],
   walls: [{ value: "all", label: "All" }],
 };
+
+const EMPTY_CATEGORY_ICON_KEYS: ReadonlyMap<string, string> = new Map();
 
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [
   { value: "default", label: "Default" },
@@ -91,7 +97,7 @@ function peso(price: number): string {
 function normalizeFloorCategory(raw?: string): FloorCategory | undefined {
   if (typeof raw !== "string") return undefined;
 
-  const value = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const value = normalizeAssetCategoryKey(raw);
 
   switch (value) {
     case "wood":
@@ -135,7 +141,9 @@ function mapFloorMaterial(material: Material): LibraryItem | null {
     material.pricePerPiece ??
     material.pricePerSquareMeter ??
     0;
-  const category = normalizeFloorCategory(material.sourceCategory);
+  const category =
+    normalizeFloorCategory(material.sourceCategory) ??
+    normalizeAssetCategoryName(material.sourceCategory);
 
   return {
     id: material.id,
@@ -559,11 +567,43 @@ export default function LibraryPage() {
         ? floorItems
         : wallItems;
 
+  const categoryOptions = useMemo(() => {
+    const options = CATEGORY_OPTIONS[division];
+    if (division === "furniture") {
+      return [
+        ...options,
+        ...buildFurnitureSidebarCategories(
+          furnitureItems.map((item) => item.category),
+          FURNITURE_CATEGORY_SECTIONS,
+          EMPTY_CATEGORY_ICON_KEYS,
+        ).map(({ category: value, title: label }) => ({ value, label })),
+      ];
+    }
+
+    const knownCategories = new Set(
+      options.map(({ value }) => normalizeAssetCategoryKey(value))
+    );
+    const assetCategories = uniqueAssetCategoryNames(
+      source.map((item) => item.category)
+    )
+      .filter((value) => !knownCategories.has(normalizeAssetCategoryKey(value)))
+      .map((value) => ({ value, label: value }));
+
+    return [...options, ...assetCategories];
+  }, [division, furnitureItems, source]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
 
     let list = source.filter((i) => {
-      if (category !== "all" && i.category !== category) return false;
+      if (
+        category !== "all" &&
+        (division === "furniture"
+          ? !matchesFurnitureCategory(i.category, category)
+          : i.category !== category)
+      ) {
+        return false;
+      }
       if (q && !i.name.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -577,7 +617,7 @@ export default function LibraryPage() {
     }
 
     return list;
-  }, [source, category, sort, query]);
+  }, [source, category, division, sort, query]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
   const safePage = Math.min(page, totalPages);
@@ -624,7 +664,7 @@ export default function LibraryPage() {
           <FilterSelect
             label="Category"
             value={category}
-            options={CATEGORY_OPTIONS[division]}
+            options={categoryOptions}
             onChange={(value) => {
               setCategory(value);
               setPage(1);

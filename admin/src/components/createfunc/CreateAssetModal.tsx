@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  createElement,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Armchair,
   Box,
@@ -50,10 +56,24 @@ import type {
 } from "../../../../shared/flooring/patterns";
 import {
   FURNITURE_CATEGORY_OPTIONS,
+  FURNITURE_LEGACY_CATEGORIES,
   FURNITURE_SPECIAL_CATEGORIES,
   isOptionalFurniturePrice,
 } from "@/services/assets/furnitureCategories";
+import {
+  createAssetCategory,
+  getAssetCategories,
+} from "@/services/assets/assetCategories";
 import { useAuth } from "@/context/AuthContext";
+import {
+  normalizeAssetCategoryKey,
+  normalizeAssetCategoryName,
+  uniqueAssetCategoryNames,
+} from "../../../../shared/assetCategories";
+import {
+  CATEGORY_ICON_OPTIONS,
+  getCategoryIcon,
+} from "../../../../shared/categoryIcons";
 
 interface CreateAssetModalProps {
   open: boolean;
@@ -71,6 +91,7 @@ const CATEGORY_OPTIONS: Record<
 > = {
   furniture: [
     ...FURNITURE_CATEGORY_OPTIONS,
+    ...FURNITURE_LEGACY_CATEGORIES,
     ...FURNITURE_SPECIAL_CATEGORIES,
   ],
   floor: [
@@ -405,6 +426,15 @@ export default function CreateAssetModal({
   const [category, setCategory] = useState("");
   const [customCategory, setCustomCategory] = useState("");
   const [addingCategory, setAddingCategory] = useState(false);
+  const [categoriesByType, setCategoriesByType] = useState<
+    Partial<Record<AssetType, string[]>>
+  >({});
+  const [loadingCategories, setLoadingCategories] = useState(false);
+  const [categoryLoadError, setCategoryLoadError] = useState("");
+  const [categoryValidationError, setCategoryValidationError] = useState("");
+  const [categoryIconKey, setCategoryIconKey] = useState<string>();
+  const [categoryIconPickerOpen, setCategoryIconPickerOpen] = useState(false);
+  const [savingCategory, setSavingCategory] = useState(false);
   const [price, setPrice] = useState("");
   const [status, setStatus] = useState<AssetStatus>("available");
 
@@ -444,11 +474,26 @@ export default function CreateAssetModal({
     model: null,
     diffuse: null,
   });
+  const categoryIconPickerRef = useRef<HTMLDivElement>(null);
+  const categoryIconButtonRef = useRef<HTMLButtonElement>(null);
 
-  const isCustomCategory = addingCategory || category === "other";
+  const isCustomCategory = addingCategory;
   const resolvedCategory = isCustomCategory
-    ? customCategory.trim()
+    ? normalizeAssetCategoryName(customCategory)
     : category;
+  const categoryOptions = useMemo(() => {
+    if (!assetType) return [];
+
+    const savedCategories = categoriesByType[assetType] ?? [];
+    return uniqueAssetCategoryNames(savedCategories).map((value) => [
+      value,
+      CATEGORY_OPTIONS[assetType].find(
+        ([knownValue]) =>
+          normalizeAssetCategoryKey(knownValue) ===
+          normalizeAssetCategoryKey(value)
+      )?.[1] ?? value,
+    ] as const);
+  }, [assetType, categoriesByType]);
   const hasPhysicalTexture =
     assetType === "floor" ||
     (assetType === "wall" && wallMode === "texture");
@@ -460,7 +505,7 @@ export default function CreateAssetModal({
   const categoryLabel = isCustomCategory
     ? resolvedCategory
     : (assetType &&
-      CATEGORY_OPTIONS[assetType].find(([value]) => value === category)?.[1]) ||
+      categoryOptions.find(([value]) => value === category)?.[1]) ||
       resolvedCategory;
 
   const parsedFloorLength = Number(floorLength);
@@ -533,6 +578,13 @@ export default function CreateAssetModal({
     setCategory("");
     setCustomCategory("");
     setAddingCategory(false);
+    setCategoriesByType({});
+    setLoadingCategories(false);
+    setCategoryLoadError("");
+    setCategoryValidationError("");
+    setCategoryIconKey(undefined);
+    setCategoryIconPickerOpen(false);
+    setSavingCategory(false);
     setPrice("");
     setStatus("available");
     setPlacementSurface("floor");
@@ -552,7 +604,7 @@ export default function CreateAssetModal({
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (saving) return;
+    if (saving || savingCategory) return;
 
     if (!nextOpen) reset();
 
@@ -567,9 +619,14 @@ export default function CreateAssetModal({
     const nextType = value as AssetType;
 
     setAssetType(nextType);
-    setCategory(CATEGORY_OPTIONS[nextType][0]?.[0] ?? "");
+    setCategory("");
     setCustomCategory("");
     setAddingCategory(false);
+    setLoadingCategories(true);
+    setCategoryLoadError("");
+    setCategoryValidationError("");
+    setCategoryIconKey(undefined);
+    setCategoryIconPickerOpen(false);
     setFiles(INITIAL_FILES);
     setWallMode("paint");
     setShareWithWalls(false);
@@ -582,6 +639,113 @@ export default function CreateAssetModal({
 
     setError("");
   };
+
+  const addCustomCategory = async () => {
+    if (!assetType) return;
+
+    const nextCategory = normalizeAssetCategoryName(customCategory);
+    if (!nextCategory) {
+      setCategoryValidationError("Enter a category name.");
+      return;
+    }
+
+    const nextKey = normalizeAssetCategoryKey(nextCategory);
+    if (categoryOptions.some(([value]) =>
+      normalizeAssetCategoryKey(value) === nextKey
+    )) {
+      setCategoryValidationError(
+        "This category already exists. Choose it from the list."
+      );
+      return;
+    }
+
+    setSavingCategory(true);
+    try {
+      await createAssetCategory({
+        name: nextCategory,
+        assetType,
+        ...(assetType === "furniture" && categoryIconKey
+          ? { iconKey: categoryIconKey }
+          : {}),
+      });
+
+      setCategoriesByType((current) => ({
+        ...current,
+        [assetType]: uniqueAssetCategoryNames([
+          ...(current[assetType] ?? []),
+          nextCategory,
+        ]),
+      }));
+      setCategory(nextCategory);
+      setCustomCategory("");
+      setAddingCategory(false);
+      setCategoryIconKey(undefined);
+      setCategoryIconPickerOpen(false);
+      setCategoryValidationError("");
+    } catch (categoryError) {
+      console.error("Failed to create asset category:", categoryError);
+      setCategoryValidationError(
+        categoryError instanceof Error
+          ? categoryError.message
+          : "Failed to create category."
+      );
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !assetType) return;
+
+    let cancelled = false;
+    getAssetCategories(assetType)
+      .then((categories) => {
+        if (cancelled) return;
+        setCategoriesByType((current) => ({
+          ...current,
+          [assetType]: categories,
+        }));
+      })
+      .catch((categoryError: unknown) => {
+        console.error("Failed to load asset categories:", categoryError);
+        if (!cancelled) {
+          setCategoryLoadError("Unable to load saved categories.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCategories(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [assetType, open]);
+
+  useEffect(() => {
+    if (!categoryIconPickerOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !categoryIconPickerRef.current?.contains(event.target)
+      ) {
+        setCategoryIconPickerOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCategoryIconPickerOpen(false);
+        categoryIconButtonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [categoryIconPickerOpen]);
 
   const setFile = (key: keyof typeof INITIAL_FILES, file?: File) => {
     const previewKey =
@@ -661,6 +825,19 @@ export default function CreateAssetModal({
 
     if (!resolvedCategory) {
       return setError("Choose or enter a category.");
+    }
+
+    if (
+      isCustomCategory &&
+      categoryOptions.some(([value]) =>
+        normalizeAssetCategoryKey(value) ===
+        normalizeAssetCategoryKey(resolvedCategory)
+      )
+    ) {
+      setCategoryValidationError(
+        "This category already exists. Choose it from the list."
+      );
+      return;
     }
 
     if (
@@ -858,7 +1035,7 @@ export default function CreateAssetModal({
                     description={card.description}
                     icon={card.icon}
                     selected={assetType === card.value}
-                    disabled={saving}
+                    disabled={saving || savingCategory}
                     onSelect={() => handleTypeChange(card.value)}
                   />
                 ))}
@@ -888,7 +1065,7 @@ export default function CreateAssetModal({
                         onChange={(event) => setName(event.target.value)}
                         placeholder="e.g. Oak dining chair"
                         required
-                        disabled={saving}
+                        disabled={saving || savingCategory}
                       />
                     </Field>
 
@@ -899,25 +1076,38 @@ export default function CreateAssetModal({
                             <Input
                               className="min-w-0 flex-1"
                               value={customCategory}
-                              onChange={(event) =>
-                                setCustomCategory(event.target.value)
-                              }
+                              onChange={(event) => {
+                                const nextCategory = event.target.value;
+                                setCustomCategory(nextCategory);
+                                const nextKey =
+                                  normalizeAssetCategoryKey(nextCategory);
+                                setCategoryValidationError(
+                                  nextKey && categoryOptions.some(([value]) =>
+                                    normalizeAssetCategoryKey(value) === nextKey
+                                  )
+                                    ? "This category already exists. Choose it from the list."
+                                    : ""
+                                );
+                              }}
                               placeholder="Enter category name"
                               required
-                              disabled={saving}
+                              disabled={saving || savingCategory}
                             />
                           ) : (
                             <Select
                               value={category}
-                              onValueChange={(value) => setCategory(value ?? "")}
-                              disabled={saving}
+                              onValueChange={(value) => {
+                                setCategory(value ?? "");
+                                setCategoryValidationError("");
+                              }}
+                              disabled={saving || loadingCategories}
                             >
                               <SelectTrigger className="min-w-0 flex-1">
                                 <SelectValue placeholder="Choose a category" />
                               </SelectTrigger>
 
                               <SelectContent>
-                                {CATEGORY_OPTIONS[assetType].map(
+                                {categoryOptions.map(
                                   ([value, label]) => (
                                     <SelectItem key={value} value={value}>
                                       {label}
@@ -927,27 +1117,119 @@ export default function CreateAssetModal({
                               </SelectContent>
                             </Select>
                           )}
+                          {isCustomCategory && assetType === "furniture" && (
+                            <div
+                              className="relative shrink-0"
+                              ref={categoryIconPickerRef}
+                            >
+                              <Button
+                                type="button"
+                                variant="outline"
+                                className="h-9 w-9 shrink-0 p-0"
+                                ref={categoryIconButtonRef}
+                                aria-label="Choose category icon"
+                                aria-haspopup="dialog"
+                                aria-expanded={categoryIconPickerOpen}
+                                aria-controls="category-icon-options"
+                                title="Choose category icon"
+                                disabled={saving || savingCategory}
+                                onClick={() =>
+                                  setCategoryIconPickerOpen((current) => !current)
+                                }
+                              >
+                                {createElement(
+                                  getCategoryIcon(undefined, categoryIconKey),
+                                  {
+                                    className: "h-4 w-4",
+                                    "aria-hidden": true,
+                                  }
+                                )}
+                              </Button>
+                              {categoryIconPickerOpen && (
+                                <div
+                                  role="dialog"
+                                  aria-label="Choose category icon"
+                                  id="category-icon-options"
+                                  className="absolute right-0 top-full z-50 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-md"
+                                >
+                                  <div className="grid max-h-60 grid-cols-5 gap-1 overflow-y-auto">
+                                    {CATEGORY_ICON_OPTIONS.map((option) => {
+                                      const Icon = option.icon;
+                                      return (
+                                        <button
+                                          key={option.key}
+                                          type="button"
+                                          aria-label={option.label}
+                                          aria-pressed={categoryIconKey === option.key}
+                                          title={option.label}
+                                          className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-md border p-1.5 text-[9px] ${
+                                            categoryIconKey === option.key
+                                              ? "border-primary bg-primary/10 text-primary"
+                                              : "border-transparent hover:bg-accent"
+                                          } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                                          onClick={() => {
+                                            setCategoryIconKey(option.key);
+                                            setCategoryIconPickerOpen(false);
+                                          }}
+                                        >
+                                          <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                          <span className="max-w-full truncate">
+                                            {option.label}
+                                          </span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
+                            className="shrink-0"
                             onClick={() => {
-                              if (addingCategory || category === "other") {
+                              if (isCustomCategory && customCategory.trim()) {
+                                void addCustomCategory();
+                              } else if (isCustomCategory) {
                                 setAddingCategory(false);
-                                if (category === "other") {
-                                  setCategory(
-                                    CATEGORY_OPTIONS[assetType][0]?.[0] ?? ""
-                                  );
-                                }
+                                setCustomCategory("");
+                                setCategoryIconKey(undefined);
+                                setCategoryIconPickerOpen(false);
+                                setCategoryValidationError("");
                               } else {
                                 setAddingCategory(true);
+                                setCustomCategory("");
+                                setCategoryIconKey(undefined);
+                                setCategoryValidationError("");
                               }
-                              setCustomCategory("");
                             }}
-                            disabled={saving}
+                            disabled={saving || savingCategory || loadingCategories}
                           >
-                            {isCustomCategory ? "Choose" : "Add"}
+                            {savingCategory
+                              ? "Saving..."
+                              : isCustomCategory && customCategory.trim()
+                              ? "Add category"
+                              : isCustomCategory
+                                ? "Choose"
+                                : "Add"}
                           </Button>
                         </div>
+                        {loadingCategories && (
+                          <p role="status" className="text-xs text-muted-foreground">
+                            Loading saved categories...
+                          </p>
+                        )}
+                        {categoryLoadError && (
+                          <p role="alert" className="text-xs text-destructive">
+                            {categoryLoadError}
+                          </p>
+                        )}
+                        {categoryValidationError && (
+                          <p role="alert" className="text-xs text-destructive">
+                            {categoryValidationError}
+                          </p>
+                        )}
                       </Field>
 
                       <Field label="Availability">
@@ -1375,7 +1657,10 @@ export default function CreateAssetModal({
                 Cancel
               </Button>
 
-              <Button type="submit" disabled={saving || !assetType}>
+              <Button
+                type="submit"
+                disabled={saving || savingCategory || !assetType}
+              >
                 {saving ? <Loader2 className="animate-spin" /> : <Plus />}
 
                 {saving ? "Creating..." : "Create asset"}

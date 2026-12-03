@@ -62,6 +62,9 @@ interface Props {
     viewOnly?: boolean;
     viewOnlyTitle?: string;
     useSharedHeader?: boolean;
+    showProjectMenu?: boolean;
+    showEstimate?: boolean;
+    hideFloorSwitcherWhenSingleFloor?: boolean;
     savedEstimate?: CostEstimate | null;
     assetResolution?: ClientProjectAssetResolution;
     discontinuedAssets?: DiscontinuedProjectAsset[];
@@ -73,6 +76,9 @@ export default function Editor({
     viewOnly = false,
     viewOnlyTitle = "",
     useSharedHeader = false,
+    showProjectMenu = true,
+    showEstimate = true,
+    hideFloorSwitcherWhenSingleFloor = false,
     savedEstimate,
     assetResolution,
     discontinuedAssets,
@@ -231,6 +237,8 @@ export default function Editor({
                             )
                         }
                         viewOnlyTitle={viewOnlyTitle}
+                        showProjectMenu={showProjectMenu}
+                        showEstimate={showEstimate}
                         savedEstimate={savedEstimate}
                         discontinuedAssets={discontinuedAssets}
                         deletedProjectAssets={deletedProjectAssets}
@@ -255,10 +263,12 @@ export default function Editor({
 
                 <div className="editor-body">
 
-                    <FloorSwitcher materialPanelOpen={!viewOnly && (
-                        activePanel === "flooring" ||
-                        activePanel === "paint"
-                    )} />
+                    {(!hideFloorSwitcherWhenSingleFloor || state.floors.length > 1) && (
+                        <FloorSwitcher materialPanelOpen={!viewOnly && (
+                            activePanel === "flooring" ||
+                            activePanel === "paint"
+                        )} />
+                    )}
 
                     {!viewOnly && (
                         <Workspace

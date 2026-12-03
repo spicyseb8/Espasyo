@@ -15,6 +15,10 @@ import { notifyProjectsOfDiscontinuedAsset } from "./asset-discontinuation-notif
 import { listProjectsUsingAsset } from "./asset-project-usage.js";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids } from "./notification-service.js";
+import {
+  buildAssetCategoryRecord,
+  getAssetCategoryDocumentId,
+} from "./asset-category.js";
 
 const router = express.Router();
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
@@ -276,6 +280,57 @@ function getStoragePath(value) {
 }
 
 router.post(
+  "/assets/categories",
+  requireRole("admin", "superadmin"),
+  async (req, res) => {
+    let category;
+    try {
+      category = buildAssetCategoryRecord(req.body);
+    } catch (error) {
+      return res.status(error?.statusCode ?? 400).json({
+        success: false,
+        message: error instanceof Error ? error.message : "Category is invalid.",
+      });
+    }
+
+    const categoryRef = adminDb.collection("assetCategories").doc(category.id);
+    try {
+      await adminDb.runTransaction(async (transaction) => {
+        const existingCategory = await transaction.get(categoryRef);
+        if (existingCategory.exists) {
+          throw Object.assign(new Error("This category already exists."), {
+            statusCode: 409,
+          });
+        }
+
+        transaction.create(categoryRef, {
+          ...category.record,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      });
+
+      return res.status(201).json({
+        success: true,
+        category: category.record,
+      });
+    } catch (error) {
+      if (error?.statusCode === 409) {
+        return res.status(409).json({
+          success: false,
+          message: error.message,
+        });
+      }
+
+      console.error("Failed to create asset category:", error);
+      return res.status(500).json({
+        success: false,
+        message: "Failed to create asset category.",
+      });
+    }
+  }
+);
+
+router.post(
   "/assets",
   requireRole("superadmin"),
   (req, res, next) => {
@@ -428,7 +483,13 @@ router.post(
 
       if (assetType === "furniture") {
         const categoryAllowed =
-          ALLOWED_FURNITURE_CATEGORIES.has(normalizedCategory);
+          ALLOWED_FURNITURE_CATEGORIES.has(normalizedCategory) ||
+          (
+            await adminDb
+              .collection("assetCategories")
+              .doc(getAssetCategoryDocumentId(assetType, category))
+              .get()
+          ).exists;
 
         if (process.env.NODE_ENV !== "production") {
           console.debug("Furniture category validation:", {

@@ -15,7 +15,8 @@ export type FurnitureCategory =
     | "diningRoom"
     | "kitchen"
     | "bathroom"
-    | "office";
+    | "office"
+    | (string & {});
 
 export const FURNITURE_CATEGORY_SECTIONS = [
     { title: "Tables", category: "tables" },
