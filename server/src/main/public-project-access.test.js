@@ -7,6 +7,7 @@ import {
   createPublicProjectSnapshot,
   hasApprovedConsentSnapshot,
   isPubliclyEligibleProject,
+  isRemovedDesignProject,
   isSafePublicThumbnailPath,
 } from "./public-project-access.js";
 import { isClientAssignedToPublishedProject } from "./managed-project-file-access.js";
@@ -40,10 +41,26 @@ test("public preview eligibility rejects private, unconsented, and unapproved pr
   assert.equal(isPubliclyEligibleProject(eligibleProject({ ownerId: viewerUid }), viewerUid), false);
 });
 
+test("removed design projects are excluded while missing and active records remain eligible", () => {
+  assert.equal(isRemovedDesignProject(null), false);
+  assert.equal(isRemovedDesignProject({ removedAt: null }), false);
+  assert.equal(isRemovedDesignProject({ removedAt: undefined }), false);
+  assert.equal(isRemovedDesignProject({ removedAt: new Date() }), true);
+  assert.deepEqual(
+    createPublicGalleryItems([{
+      projectId,
+      data: eligibleProject({ publicNumber: 14 }),
+      designProject: { removedAt: new Date() },
+    }], viewerUid),
+    [],
+  );
+});
+
 test("public gallery excludes the current user's projects and returns only safe listing fields", () => {
   const own = eligibleProject({ ownerId: viewerUid, publicId: "own-public-id" });
   const other = eligibleProject({
     publicNumber: 14,
+    designName: "Calm City Living",
     thumbnailPath: `projects/${ownerUid}/${projectId}.jpg`,
   });
   other.approvedSubmissionId = "submission-record-id";
@@ -58,7 +75,7 @@ test("public gallery excludes the current user's projects and returns only safe 
     publicId,
     approvedSubmissionId: "submission-record-id",
     publicNumber: 14,
-    title: "Design Inspiration #14",
+    title: "Calm City Living",
     thumbnailPath: `projects/${ownerUid}/${projectId}.jpg`,
   }]);
   assert.equal(isSafePublicThumbnailPath(items[0].thumbnailPath, ownerUid, projectId), true);
@@ -67,7 +84,7 @@ test("public gallery excludes the current user's projects and returns only safe 
     createPublicGalleryResponse(items, new Map([[publicId, "/api/projects/public/example/thumbnail"]])),
     [{
       publicId,
-      title: "Design Inspiration #14",
+      title: "Calm City Living",
       thumbnailUrl: "/api/projects/public/example/thumbnail",
     }],
   );

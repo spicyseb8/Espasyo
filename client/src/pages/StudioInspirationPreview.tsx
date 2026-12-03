@@ -191,7 +191,17 @@ function StudioInspirationPreviewContent() {
         );
     }
 
-    return <Editor viewOnly viewOnlyTitle={title} assetResolution={assetResolution} />;
+    return (
+        <Editor
+            viewOnly
+            viewOnlyTitle={title}
+            useSharedHeader
+            showProjectMenu={false}
+            showEstimate={false}
+            hideFloorSwitcherWhenSingleFloor
+            assetResolution={assetResolution}
+        />
+    );
 }
 
 export default function StudioInspirationPreview() {

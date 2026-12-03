@@ -37,9 +37,11 @@
     gap: 2px;
     width: 62px;
     min-height: 0;
-    padding: 1px 2px 1px 0;
+    padding: 1px 2px 8px 0;
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-bottom: 8px;
     scrollbar-width: none;
 }
 

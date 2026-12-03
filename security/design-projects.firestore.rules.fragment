@@ -1,0 +1,4 @@
+// Merge into the existing Firestore ruleset. Admin SDK access bypasses these client rules.
+match /designProjects/{projectId} {
+  allow read, write: if false;
+}

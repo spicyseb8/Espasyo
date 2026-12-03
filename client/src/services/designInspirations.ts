@@ -23,7 +23,8 @@ function isDesignInspiration(value: unknown): value is DesignInspiration {
     return typeof design.publicId === "string" &&
         design.publicId.length > 0 &&
         typeof design.title === "string" &&
-        /^Design Inspiration #\d+$/.test(design.title) &&
+        design.title.trim().length > 0 &&
+        design.title.length <= 80 &&
         (design.thumbnailUrl === undefined || typeof design.thumbnailUrl === "string");
 }
 

@@ -27,6 +27,10 @@ import type {
 import type {
     FurnitureCategory
 } from "../../engine/furniture/FurnitureCategory";
+import {
+    normalizeAssetCategoryKey,
+    normalizeAssetCategoryName
+} from "../../../../shared/assetCategories";
 
 //==================================================
 // FIREBASE FURNITURE DOCUMENT
@@ -155,10 +159,7 @@ function normalizeFurnitureCategory(
         return undefined;
     }
 
-    const category = value
-        .trim()
-        .toLowerCase()
-        .replace(/[\s_-]+/g, "");
+    const category = normalizeAssetCategoryKey(value);
 
     switch (category) {
         case "livingroom":
@@ -216,16 +217,12 @@ function normalizeFurnitureCategory(
         case "shelves":
             return "shelves";
 
-        case "door":
-        case "doors":
-        case "window":
-        case "windows":
         case "opening":
         case "openings":
             return undefined;
 
         default:
-            return undefined;
+            return normalizeAssetCategoryName(value) || undefined;
     }
 }
 

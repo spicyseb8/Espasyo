@@ -1,19 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import "./FurniturePanel.css";
 import {
-    Armchair,
-    Archive,
-    Bath,
-    BedDouble,
-    BookOpen,
     Grid2X2,
-    Refrigerator,
-    Sofa,
-    Sparkles,
-    Table2,
-    Toilet,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { Search, Star, X } from "lucide-react";
 import AssetCard from "./AssetCard";
 import type { Asset } from "../../../assets/Asset";
@@ -22,45 +11,15 @@ import { BuildTool } from "../../../context/BuildTool";
 import { getFurnitureAssets } from "../../../engine/furniture/FirebaseFurnitureLibrary";
 import {
     FURNITURE_CATEGORY_SECTIONS,
-    type FurnitureCategory,
 } from "../../../engine/furniture/FurnitureCategory";
+import { getFurnitureCategoryIconKeys } from "../../../engine/furniture/categoryIcons";
 import { useAssetFavorites } from "../../../context/useAssetFavorites";
-
-type FurnitureAssetCategory = Exclude<
-    FurnitureCategory,
-    "livingRoom" | "bedroom" | "diningRoom" | "kitchen" | "bathroom" | "office"
->;
-
-const CATEGORY_ICONS: Record<FurnitureAssetCategory, LucideIcon> = {
-    tables: Table2,
-    beds: BedDouble,
-    decorations: Sparkles,
-    toilets: Toilet,
-    vanity: Bath,
-    cabinets: Archive,
-    appliances: Refrigerator,
-    chairs: Armchair,
-    sofas: Sofa,
-    lavatory: Bath,
-    shelves: BookOpen,
-};
-
-const ROOM_CATEGORIES = new Set<FurnitureCategory>([
-    "livingRoom",
-    "bedroom",
-    "diningRoom",
-    "kitchen",
-    "bathroom",
-    "office",
-]);
-
-const FURNITURE_CATEGORIES = FURNITURE_CATEGORY_SECTIONS.filter(
-    (section): section is (typeof FURNITURE_CATEGORY_SECTIONS)[number] & {
-        category: FurnitureAssetCategory;
-    } => !ROOM_CATEGORIES.has(section.category)
-);
-
-type ActiveCategory = FurnitureAssetCategory | "all" | "favorites";
+import { getCategoryIcon } from "../../../../../shared/categoryIcons";
+import {
+    buildFurnitureSidebarCategories,
+    matchesFurnitureCategory,
+} from "../../../../../shared/furnitureCategoryList";
+import { normalizeAssetCategoryKey } from "../../../../../shared/assetCategories";
 
 function filterFurniture(
     assets: Asset[],
@@ -85,11 +44,12 @@ export default function FurniturePanel({ onClose }: Props) {
     const { state, dispatch } = useEditor();
     const { favorites } = useAssetFavorites();
     const [furnitureAssets, setFurnitureAssets] = useState<Asset[]>([]);
+    const [categoryIconKeys, setCategoryIconKeys] =
+        useState<ReadonlyMap<string, string>>(new Map());
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
-    const [activeCategory, setActiveCategory] =
-        useState<ActiveCategory>("all");
+    const [activeCategory, setActiveCategory] = useState("all");
 
     useEffect(() => {
         let cancelled = false;
@@ -120,6 +80,31 @@ export default function FurniturePanel({ onClose }: Props) {
         };
     }, []);
 
+    useEffect(() => {
+        let cancelled = false;
+
+        getFurnitureCategoryIconKeys()
+            .then((icons) => {
+                if (!cancelled) setCategoryIconKeys(icons);
+            })
+            .catch((error: unknown) => {
+                console.error("Failed to load furniture category icons:", error);
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    const furnitureCategories = useMemo(
+        () => buildFurnitureSidebarCategories(
+            furnitureAssets.map((asset) => asset.furnitureCategory),
+            FURNITURE_CATEGORY_SECTIONS,
+            categoryIconKeys
+        ),
+        [categoryIconKeys, furnitureAssets]
+    );
+
     const visibleFurniture = useMemo(
         () => filterFurniture(
             furnitureAssets.filter(asset => {
@@ -132,7 +117,10 @@ export default function FurniturePanel({ onClose }: Props) {
 
                 return activeCategory === "all" ||
                     activeCategory === "favorites" ||
-                    asset.furnitureCategory === activeCategory;
+                matchesFurnitureCategory(
+                    asset.furnitureCategory,
+                    activeCategory
+                );
             }),
             searchQuery
         ),
@@ -147,7 +135,7 @@ export default function FurniturePanel({ onClose }: Props) {
             ? "All furniture"
             : activeCategory === "favorites"
                 ? "Favorites"
-                : FURNITURE_CATEGORIES.find(
+                : furnitureCategories.find(
                     section => section.category === activeCategory
                 )?.title ?? "Furniture";
 
@@ -181,8 +169,8 @@ export default function FurniturePanel({ onClose }: Props) {
                     <Star size={16} aria-hidden="true" />
                     <span className="furniture-category-label">Favorites</span>
                 </button>
-                {FURNITURE_CATEGORIES.map(section => {
-                    const Icon = CATEGORY_ICONS[section.category];
+                {furnitureCategories.map(section => {
+                    const Icon = getCategoryIcon(section.category, section.iconKey);
                     return (
                         <button
                             key={section.category}
@@ -258,10 +246,11 @@ export default function FurniturePanel({ onClose }: Props) {
                                     asset={asset}
                                     showInformation={false}
                                     categoryLabel={
-                                        FURNITURE_CATEGORIES.find(
+                                        furnitureCategories.find(
                                             section =>
-                                                section.category === asset.furnitureCategory
-                                        )?.title ?? "Furniture"
+                                                normalizeAssetCategoryKey(section.category) ===
+                                                normalizeAssetCategoryKey(asset.furnitureCategory)
+                                        )?.title ?? asset.furnitureCategory ?? "Furniture"
                                     }
                                 />
                             ))}

@@ -99,10 +99,9 @@ function formatWhen(ms: number): string {
 // ---------------------------------------------------------------------------
 // Pieces
 // ---------------------------------------------------------------------------
-const GRID = "grid grid-cols-1 gap-x-4 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+const GRID = "grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5";
 
-// Hero: full-width first division of the page (image + welcome text).
-// The navbar floats over the top of it.
+// The navbar floats over the top of the content-driven hero.
 interface HeroStat {
   label: string;
   value: number;
@@ -129,11 +128,10 @@ function StudioHero({
   return (
     <section
       aria-labelledby="studio-title"
-      className="relative flex w-full flex-col overflow-hidden md:block md:h-[clamp(440px,42vw,640px)]"
+      className="relative w-full overflow-hidden"
       style={{ backgroundColor: HERO_SURFACE }}
     >
-      {/* Image: fills the whole division on desktop, sits below the text on mobile */}
-      <div className="relative order-2 h-56 md:absolute md:inset-0 md:h-full">
+      <div className="absolute right-8 top-1/2 hidden h-[180px] w-[260px] -translate-y-1/2 md:block">
         {!imageFailed && (
           <img
             src={STUDIO_HERO_IMAGE}
@@ -142,57 +140,47 @@ function StudioHero({
             draggable={false}
             onLoad={() => setImageLoaded(true)}
             onError={() => setImageFailed(true)}
-            className={`h-full w-full object-cover object-right transition-all duration-1000 ease-out motion-reduce:transition-none ${
+            className={`h-full w-full object-contain object-right transition-all duration-1000 ease-out motion-reduce:transition-none ${
               imageLoaded ? "scale-100 opacity-100" : "scale-105 opacity-0"
             }`}
           />
         )}
       </div>
 
-      {/* Soft fade on the left so the text always reads cleanly */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 hidden md:block"
-        style={{
-          background: `linear-gradient(to right, ${HERO_SURFACE} 0%, rgba(244,244,242,0) 48%)`,
-        }}
-      />
-
-      {/* Text, aligned with the page content below; top padding clears the navbar */}
-      <div className="relative z-10 order-1 mx-auto w-full max-w-[1400px] px-6 pb-6 pt-24 md:flex md:h-full md:items-center md:px-10 md:pb-0 md:pt-[72px]">
+      <div className="relative z-10 mx-auto w-full max-w-[1400px] px-6 pb-5 pt-20 md:px-10 md:pt-[78px]">
         <div
-          className={`transition-all duration-700 ease-out motion-reduce:transition-none md:max-w-[46%] ${
+          className={`transition-all duration-700 ease-out motion-reduce:transition-none md:max-w-[58%] ${
             mounted ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"
           }`}
         >
-
           <h1
             id="studio-title"
-            className="mt-3 text-4xl font-semibold tracking-tight text-[#1b1b1b] md:text-5xl"
+            className="text-2xl font-semibold tracking-tight text-[#1b1b1b] md:text-3xl"
           >
             {firstName ? `Welcome back, ${firstName}` : "Your projects"}
           </h1>
-          <p className="mt-3 max-w-sm text-[13px] leading-relaxed text-black/55">
-            Open a floor-plan project assigned to you by your project administrator.
-          </p>
-
-          <ul className="mt-7 flex items-center gap-5">
-            {stats.map((stat, index) => (
-              <li
-                key={stat.label}
-                className={`flex items-baseline gap-1.5 ${
-                  index > 0 ? "border-l border-black/10 pl-5" : ""
-                }`}
-              >
-                <span className="text-[15px] font-semibold tabular-nums text-[#1b1b1b]">
-                  {loading ? "–" : stat.value}
-                </span>
-                <span className="text-[10px] uppercase tracking-[0.12em] text-black/45">
-                  {stat.label}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <p className="max-w-sm text-[13px] leading-relaxed text-black/55">
+              Open a floor-plan project assigned to you by your project administrator.
+            </p>
+            <ul className="flex items-center gap-4">
+              {stats.map((stat, index) => (
+                <li
+                  key={stat.label}
+                  className={`flex items-baseline gap-1.5 ${
+                    index > 0 ? "border-l border-black/10 pl-4" : ""
+                  }`}
+                >
+                  <span className="text-[14px] font-semibold tabular-nums text-[#1b1b1b]">
+                    {loading ? "–" : stat.value}
+                  </span>
+                  <span className="text-[10px] uppercase tracking-[0.12em] text-black/45">
+                    {stat.label}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </div>
     </section>
@@ -231,11 +219,11 @@ function ProjectCard({ item }: { item: StudioItem }) {
         </span>
       </div>
 
-      <div className="mt-3 px-0.5">
+      <div className="mt-2 px-0.5">
         <h3 className="truncate text-[13px] font-medium leading-tight text-[#1b1b1b]">
           {item.name}
         </h3>
-        <p className="mt-1 truncate text-[10px] uppercase tracking-wide text-black/45">
+        <p className="mt-0.5 truncate text-[10px] uppercase tracking-wide text-black/45">
           {item.meta}
         </p>
       </div>
@@ -247,8 +235,8 @@ function SkeletonCard() {
   return (
     <div>
       <div className="aspect-[4/3] animate-pulse rounded-xl bg-black/[0.06]" />
-      <div className="mt-3 h-3 w-2/3 animate-pulse rounded bg-black/[0.06]" />
-      <div className="mt-2 h-2 w-1/3 animate-pulse rounded bg-black/[0.05]" />
+      <div className="mt-2 h-3 w-2/3 animate-pulse rounded bg-black/[0.06]" />
+      <div className="mt-1 h-2 w-1/3 animate-pulse rounded bg-black/[0.05]" />
     </div>
   );
 }
@@ -285,7 +273,7 @@ function InspirationCard({
           </div>
         )}
       </div>
-      <h3 className="mt-3 truncate px-0.5 text-[13px] font-medium leading-tight text-[#1b1b1b]">
+      <h3 className="mt-2 truncate px-0.5 text-[13px] font-medium leading-tight text-[#1b1b1b]">
         {design.title}
       </h3>
     </button>
@@ -514,12 +502,12 @@ export default function Studio() {
       />
 
       {/* Division 2: your projects */}
-      <main className="mx-auto max-w-[1400px] px-6 pb-20 pt-10 md:px-10">
+      <main className="mx-auto max-w-[1400px] px-6 pb-10 pt-4 md:px-10">
         {/* Controls */}
         {!loading && !error && hasAnything && (
-          <div className="mb-8 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-col gap-3 sm:flex-row">
-              <label className="relative block sm:w-[240px]" aria-label="Search projects">
+          <div className="mb-3 flex items-center justify-end">
+            <div className="flex w-full items-center gap-2 sm:w-auto">
+              <label className="relative block min-w-0 flex-1 sm:w-[240px] sm:flex-none" aria-label="Search projects">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-black/50"
                   strokeWidth={1.75}
@@ -537,7 +525,7 @@ export default function Studio() {
                 value={sort}
                 onChange={(e) => setSort(e.target.value as SortKey)}
                 aria-label="Sort by"
-                className="h-[36px] cursor-pointer rounded-md border border-black/15 bg-white px-3 text-[11px] font-medium text-[#1b1b1b] outline-none transition hover:border-black/35 focus:border-black/60"
+                className="h-[36px] shrink-0 cursor-pointer rounded-md border border-black/15 bg-white px-2.5 text-[11px] font-medium text-[#1b1b1b] outline-none transition hover:border-black/35 focus:border-black/60"
               >
                 <option value="recent">Most recent</option>
                 <option value="name">Name (A–Z)</option>
@@ -596,13 +584,13 @@ export default function Studio() {
 
         <section
           aria-labelledby="design-inspirations-title"
-          className="mt-16 border-t border-black/10 pt-10"
+          className="mt-8 border-t border-black/10 pt-5"
         >
-          <div className="mb-6 flex items-end justify-between gap-4">
+          <div className="mb-3 flex items-end justify-between gap-4">
             <div>
               <h2
                 id="design-inspirations-title"
-                className="text-xl font-semibold tracking-tight text-[#1b1b1b]"
+                className="text-lg font-semibold tracking-tight text-[#1b1b1b]"
               >
                 Design Inspirations
               </h2>
