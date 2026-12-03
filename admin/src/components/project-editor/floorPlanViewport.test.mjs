@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    getDraftGridBounds,
     getWallMovementError,
+    screenToleranceInWorld,
     screenToWorld,
     worldToScreen,
     zoomViewportAtPoint
@@ -32,6 +34,38 @@ test("panning translates world coordinates without changing their scale", () => 
     const after = worldToScreen(point, { ...viewport, x: 2, z: 0 }, 800, 600);
 
     assert.deepEqual(after, { x: before.x - 50, y: before.y - 100 });
+});
+
+test("draft grid origins stay anchored to world-coordinate multiples while panning and zooming", () => {
+    const first = getDraftGridBounds(
+        { x: -0.37, z: 1.12, scale: 64 },
+        1200,
+        800,
+        0.25,
+        1
+    );
+    const second = getDraftGridBounds(
+        { x: -0.2, z: 1.3, scale: 80 },
+        1200,
+        800,
+        0.25,
+        1
+    );
+
+    assert.equal(first.minorOriginX / 0.25, Math.round(first.minorOriginX / 0.25));
+    assert.equal(first.minorOriginZ / 0.25, Math.round(first.minorOriginZ / 0.25));
+    assert.equal(first.majorOriginX, Math.floor(first.majorOriginX));
+    assert.equal(first.majorOriginZ, Math.floor(first.majorOriginZ));
+    assert.equal(second.minorOriginX / 0.25, Math.round(second.minorOriginX / 0.25));
+    assert.equal(second.minorOriginZ / 0.25, Math.round(second.minorOriginZ / 0.25));
+    assert.ok(first.width > 0);
+    assert.ok(first.height > 0);
+});
+
+test("draft snap tolerance remains ten screen pixels at different zoom levels", () => {
+    for (const scale of [12, 64, 240]) {
+        assert.equal(screenToleranceInWorld(10, scale) * scale, 10);
+    }
 });
 
 test("wall move validation rejects new crossings and zero-length walls", () => {

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addWallSegmentToStructure, moveStructureCorner, removeStructureWalls } from "./structureGeometry.ts";
+import { Vector3 } from "three";
+import { solveRegions } from "../project-loader/engine/regions/RegionSolver.ts";
+import {
+    addWallSegmentToStructure,
+    getUniqueCornersById,
+    moveStructureCorner,
+    reconcileFloorFinishAssignments,
+    removeStructureWalls
+} from "./structureGeometry.ts";
 import {
     applyStaircasePlacement,
     createStaircaseFootprintPreview,
@@ -64,6 +72,26 @@ function floor(floorId, structure) {
     return { floorId, name: floorId, structure };
 }
 
+function regions(structure) {
+    return solveRegions(
+        structure.corners.map(corner => ({
+            id: corner.id,
+            position: new Vector3(corner.position.x, 0, corner.position.z)
+        })),
+        structure.walls.map(item => ({
+            id: item.id,
+            start: {
+                id: item.start.id,
+                position: new Vector3(item.start.position.x, 0, item.start.position.z)
+            },
+            end: {
+                id: item.end.id,
+                position: new Vector3(item.end.position.x, 0, item.end.position.z)
+            }
+        }))
+    );
+}
+
 function issue(result, code) {
     return result.issues.find(item => item.code === code);
 }
@@ -115,6 +143,43 @@ test("split T-junctions and shared wall boundaries are valid connections", () =>
     assert.equal(issue(result, "overlapping-rooms"), undefined);
 });
 
+test("conflicting finishes after a room merge remain preserved and are reported", () => {
+    let structure = createManagedStructure("p", "Plan", "owner");
+    structure = room(structure, 0, 0, 4, 4, "left");
+    structure = room(structure, 4, 0, 8, 4, "right");
+    const adjacentRegions = regions(structure);
+    structure = {
+        ...structure,
+        floorFinishes: {
+            [adjacentRegions[0].id]: "oak-floor",
+            [adjacentRegions[1].id]: "stone-floor"
+        }
+    };
+    const sharedWallId = adjacentRegions[0].walls.find(item =>
+        adjacentRegions[1].walls.some(other => other.id === item.id)
+    )?.id;
+    assert.ok(sharedWallId);
+
+    const removal = removeStructureWalls(structure, [sharedWallId]);
+    const merged = reconcileFloorFinishAssignments(structure, removal.structure);
+    const result = validateManagedStructure(merged);
+    const orphanedFinish = issue(result, "orphaned-room-floor-finish");
+
+    assert.equal(regions(merged).length, 1);
+    assert.equal(orphanedFinish?.severity, "warning");
+    assert.equal(
+        issue(validateManagedStructure(merged), "orphaned-room-floor-finish")?.id,
+        orphanedFinish?.id
+    );
+    assert.equal(result.hasBlockingErrors, false);
+    assert.equal(
+        Object.values(merged.floorFinishes).filter(materialId =>
+            materialId === "oak-floor" || materialId === "stone-floor"
+        ).length,
+        2
+    );
+});
+
 test("cross intersections, short and zero-length walls, invalid references, and orphan corners are classified", () => {
     const crossing = rawStructure([
         wall("horizontal", "h0", [0, 2], "h1", [4, 2]),
@@ -130,6 +195,58 @@ test("cross intersections, short and zero-length walls, invalid references, and 
     assert.ok(issue(result, "zero-length-wall"));
     assert.ok(issue(result, "invalid-wall-reference"));
     assert.ok(issue(result, "orphaned-corner"));
+});
+
+test("multiple walls may reference one shared structural corner record", () => {
+    const shared = { id: "shared", position: { x: 2, y: 0, z: 0 } };
+    const structure = rawStructure([
+        wall("left", "left-end", [0, 0], shared.id, [2, 0]),
+        wall("right", shared.id, [2, 0], "right-end", [4, 0]),
+        wall("branch", shared.id, [2, 0], "branch-end", [2, 2])
+    ], [shared]);
+
+    const result = validateManagedStructure(structure);
+
+    assert.equal(issue(result, "duplicate-corner-id"), undefined);
+    assert.equal(issue(result, "ambiguous-wall-connection"), undefined);
+    assert.equal(result.errorCount, 0);
+});
+
+test("genuinely duplicated structural corner records remain a blocking finding", () => {
+    const structure = createManagedStructure("project", "Plan", "owner");
+    structure.corners = [
+        { id: "duplicate", position: { x: 0, y: 0, z: 0 } },
+        { id: "duplicate", position: { x: 1, y: 0, z: 0 } }
+    ];
+
+    const result = validateManagedStructure(structure);
+    const duplicateIssues = result.issues.filter(item => item.code === "duplicate-corner-id");
+
+    assert.equal(duplicateIssues.length, 1);
+    assert.equal(duplicateIssues[0].severity, "error");
+    assert.ok(result.hasBlockingErrors);
+    assert.deepEqual(getUniqueCornersById(structure.corners).map(corner => corner.id), ["duplicate"]);
+});
+
+test("distinct validation findings have unique stable IDs and repeated validation does not accumulate them", () => {
+    const structure = createManagedStructure("project", "Plan", "owner");
+    structure.corners = [{ id: "known", position: { x: 1, y: 0, z: 0 } }];
+    structure.walls = [
+        wall("a", "b", [0, 0], "known", [1, 0]),
+        wall("b", "a", [5, 0], "known", [6, 0])
+    ];
+
+    const first = validateManagedStructure(structure, "floor-1");
+    const second = validateManagedStructure(structure, "floor-1");
+    const invalidReferences = first.issues.filter(item => item.code === "invalid-wall-reference");
+    const cardKeys = first.issues.map(item => `validation-card:${item.id}`);
+    const svgIssueKeys = first.issues.map(item => `validation-issue:${item.id}`);
+
+    assert.equal(invalidReferences.length, 2);
+    assert.equal(new Set(invalidReferences.map(item => item.id)).size, 2);
+    assert.equal(new Set(cardKeys).size, cardKeys.length);
+    assert.equal(new Set(svgIssueKeys).size, svgIssueKeys.length);
+    assert.deepEqual(second.issues, first.issues);
 });
 
 test("non-finite hosted element positions are separate blocking findings", () => {
@@ -155,7 +272,7 @@ test("non-finite hosted element positions are separate blocking findings", () =>
     assert.equal(result.canConfirm, false);
 });
 
-test("nearby loose endpoints and open room runs are warnings rather than blockers", () => {
+test("intentional open ends are not warned while nearby endpoints remain warnings", () => {
     const structure = rawStructure([
         wall("one", "a", [0, 0], "b", [2, 0]),
         wall("two", "b", [2, 0], "c", [2, 2]),
@@ -164,18 +281,19 @@ test("nearby loose endpoints and open room runs are warnings rather than blocker
     ]);
     const result = validateManagedStructure(structure);
     assert.equal(result.errorCount, 0);
-    assert.ok(issue(result, "open-room-boundary"));
+    assert.equal(issue(result, "open-room-boundary"), undefined);
     assert.ok(issue(result, "nearby-wall-endpoints"));
     assert.equal(result.canConfirm, true);
 });
 
-test("nested room regions are reported as valid warnings; invalid closed loops block", () => {
+test("valid nested rooms are not warned; invalid closed loops still block", () => {
     let nested = createManagedStructure("p", "Plan", "owner");
     nested = room(nested, 0, 0, 8, 8, "outer");
     nested = room(nested, 2, 2, 4, 4, "inner");
     const nestedResult = validateManagedStructure(nested);
     assert.equal(nestedResult.errorCount, 0);
-    assert.ok(issue(nestedResult, "nested-room-region"));
+    assert.equal(issue(nestedResult, "nested-room-region"), undefined);
+    assert.equal(nestedResult.warningCount, 0);
 
     const bowTie = rawStructure([
         wall("w1", "a", [0, 0], "b", [4, 4]),
@@ -218,8 +336,35 @@ test("wall edits revalidate the whole floor and preserve structural state immuta
     });
     const removed = removeStructureWalls(original, [original.walls[0].id]).structure;
     assert.ok(issue(validateManagedStructure(moved), "zero-length-wall"));
-    assert.ok(issue(validateManagedStructure(removed), "open-room-boundary"));
+    assert.equal(issue(validateManagedStructure(removed), "open-room-boundary"), undefined);
     assert.equal(original.walls.length, 4);
+});
+
+test("a free endpoint near a wall interior is reported as a likely missed connection", () => {
+    const structure = rawStructure([
+        wall("host", "host-a", [0, 0], "host-b", [4, 0]),
+        wall("nearby", "nearby-a", [2, 0.04], "nearby-b", [2, 2])
+    ]);
+
+    const result = validateManagedStructure(structure);
+    assert.equal(issue(result, "nearby-wall-endpoint")?.severity, "warning");
+    assert.equal(issue(result, "open-room-boundary"), undefined);
+});
+
+test("a committed dangling wall crossing a room boundary preserves the room without an open-run warning", () => {
+    const base = room(createManagedStructure("p", "Plan", "owner"), 0, 0, 4, 4, "room");
+    const structure = addWallSegmentToStructure(
+        base,
+        { id: "dangling-start", position: { x: -2, y: 0, z: 2 } },
+        { id: "dangling-end", position: { x: 2, y: 0, z: 2 } }
+    );
+    const result = validateManagedStructure(structure);
+
+    assert.equal(result.errorCount, 0);
+    assert.equal(result.warningCount, 0);
+    assert.equal(issue(result, "open-room-boundary"), undefined);
+    assert.equal(regions(structure).length, 1);
+    assert.equal(regions(structure)[0].area, 16);
 });
 
 test("stairs validate shape footprints and destination links and survive serialization", () => {

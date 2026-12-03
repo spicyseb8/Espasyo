@@ -120,6 +120,38 @@ export interface ManagedEditorFloor {
     structure: ManagedStructure;
 }
 
+const PROJECT_LEVEL_FIELDS = new Set([
+    "projectId",
+    "projectName",
+    "ownerId",
+    "schemaVersion",
+    "structuralRevision",
+    "savedAt",
+    "workflowType",
+    "structuralOwner",
+    "structuralStatus",
+    "publishedStructuralRevision",
+    "projectStatus",
+    "structureInitialized",
+    "jsonPath",
+    "jsonUrl",
+    "draftJsonPath",
+    "draftJsonUrl",
+    "interiorJsonPath",
+    "interiorJsonUrl",
+    "createdAt",
+    "updatedAt",
+    "createdBy",
+    "creatorName",
+    "deadline",
+    "clientDesignStarted",
+    "intendedClientId",
+    "intendedClientAccountId",
+    "intendedClientEmail",
+    "floors",
+    "activeFloorId"
+]);
+
 export function getFloorName(index: number): string {
     const number = index + 1;
     const suffix = number % 100 >= 11 && number % 100 <= 13
@@ -144,70 +176,45 @@ export function createManagedEditorFloor(
         name: getFloorName(index),
         structure: {
             ...structure,
-            stairs: (structure.stairs ?? []).map(stair => ({
-                ...stair,
-                totalRise: structure.wallHeight
-            })),
+            stairs: structure.stairs ?? [],
             stairLandings: structure.stairLandings ?? []
         }
     };
 }
 
 function toManagedFloorStructure(structure: ManagedStructure): ManagedFloorStructure {
-    const {
-        wallHeight,
-        wallThickness,
-        gridSize,
-        snapEnabled,
-        layoutConfirmed,
-        corners,
-        walls,
-        doors,
-        windows,
-        openings,
-        stairs,
-        stairLandings,
-        furniture,
-        floorFinishes,
-        wallFinishes,
-        archRise,
-        openingWidth,
-        openingHeight,
-        blueprint
-    } = structure;
+    const floorFields = Object.fromEntries(
+        Object.entries(structure).filter(([key]) => !PROJECT_LEVEL_FIELDS.has(key))
+    ) as Partial<ManagedFloorStructure>;
     return {
-        wallHeight,
-        wallThickness,
-        gridSize,
-        snapEnabled,
-        layoutConfirmed,
-        corners,
-        walls,
-        doors,
-        windows,
-        openings,
-        stairs: (stairs ?? []).map(stair => ({
+        ...floorFields,
+        wallHeight: structure.wallHeight,
+        wallThickness: structure.wallThickness,
+        gridSize: structure.gridSize,
+        snapEnabled: structure.snapEnabled,
+        layoutConfirmed: structure.layoutConfirmed,
+        corners: structure.corners,
+        walls: structure.walls,
+        doors: structure.doors,
+        windows: structure.windows,
+        openings: structure.openings,
+        stairs: (structure.stairs ?? []).map(stair => ({
             ...stair,
             flights: calculateStaircaseGeometry(stair).flights.map(flight => ({
-                id: flight.id,
+                ...stair.flights?.find(existing => existing.id === flight.id),
+                ...flight,
                 start: { ...flight.start },
-                direction: { ...flight.direction },
-                width: flight.width,
-                run: flight.run,
-                riserCount: flight.riserCount,
-                totalRise: flight.totalRise,
-                riserHeight: flight.riserHeight,
-                treadDepth: flight.treadDepth
+                direction: { ...flight.direction }
             }))
         })),
-        stairLandings: stairLandings ?? [],
-        furniture,
-        floorFinishes,
-        wallFinishes,
-        archRise,
-        openingWidth,
-        openingHeight,
-        blueprint: blueprint ?? null
+        stairLandings: structure.stairLandings ?? [],
+        furniture: structure.furniture,
+        floorFinishes: structure.floorFinishes,
+        wallFinishes: structure.wallFinishes,
+        archRise: structure.archRise,
+        openingWidth: structure.openingWidth,
+        openingHeight: structure.openingHeight,
+        blueprint: structure.blueprint ?? null
     };
 }
 
@@ -230,10 +237,7 @@ export function loadManagedEditorFloors(
             ...projectData,
             ...floor.structure,
             stairs: (floor.structure.stairs ?? (index === 0 ? projectData.stairs ?? [] : []))
-                .map(stair => ({
-                    ...stair,
-                    totalRise: floor.structure.wallHeight
-                })),
+                .map(stair => ({ ...stair })),
             stairLandings: floor.structure.stairLandings ?? (index === 0 ? projectData.stairLandings ?? [] : []),
             projectId: projectData.projectId,
             projectName: projectData.projectName,

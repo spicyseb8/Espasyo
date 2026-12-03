@@ -11,6 +11,78 @@ export interface ScreenPoint {
     y: number;
 }
 
+export function screenToleranceInWorld(pixels: number, scale: number): number {
+    if (
+        !Number.isFinite(pixels) ||
+        pixels < 0 ||
+        !Number.isFinite(scale) ||
+        scale <= 0
+    ) {
+        throw new RangeError("Screen tolerance must use non-negative pixels and a positive scale.");
+    }
+    return pixels / scale;
+}
+
+export interface DraftGridBounds {
+    x: number;
+    z: number;
+    width: number;
+    height: number;
+    minorOriginX: number;
+    minorOriginZ: number;
+    majorOriginX: number;
+    majorOriginZ: number;
+}
+
+export function getDraftGridBounds(
+    viewport: FloorPlanViewport,
+    width: number,
+    height: number,
+    minorSpacing: number,
+    majorSpacing: number,
+    padding = 2
+): DraftGridBounds {
+    if (
+        !Number.isFinite(viewport.x) ||
+        !Number.isFinite(viewport.z) ||
+        !Number.isFinite(viewport.scale) ||
+        viewport.scale <= 0 ||
+        !Number.isFinite(width) ||
+        width <= 0 ||
+        !Number.isFinite(height) ||
+        height <= 0 ||
+        !Number.isFinite(minorSpacing) ||
+        minorSpacing <= 0 ||
+        !Number.isFinite(majorSpacing) ||
+        majorSpacing <= 0 ||
+        !Number.isFinite(padding) ||
+        padding < 0
+    ) {
+        throw new RangeError("Draft grid dimensions and spacing must be positive finite values.");
+    }
+
+    const minX = viewport.x - width / (2 * viewport.scale) - padding;
+    const minZ = viewport.z - height / (2 * viewport.scale) - padding;
+    const maxX = viewport.x + width / (2 * viewport.scale) + padding;
+    const maxZ = viewport.z + height / (2 * viewport.scale) + padding;
+    const alignOrigin = (value: number, spacing: number) =>
+        Math.floor(value / spacing) * spacing;
+
+    const minorOriginX = alignOrigin(minX, minorSpacing);
+    const minorOriginZ = alignOrigin(minZ, minorSpacing);
+
+    return {
+        x: minorOriginX,
+        z: minorOriginZ,
+        width: maxX - minorOriginX,
+        height: maxZ - minorOriginZ,
+        minorOriginX,
+        minorOriginZ,
+        majorOriginX: alignOrigin(minX, majorSpacing),
+        majorOriginZ: alignOrigin(minZ, majorSpacing)
+    };
+}
+
 export function worldToScreen(
     point: { x: number; z: number },
     viewport: FloorPlanViewport,

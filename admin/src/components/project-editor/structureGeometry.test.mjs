@@ -4,49 +4,87 @@ import { Vector3 } from "three";
 import { buildAdminWallMeshes } from "../project-loader/engine/walls/AdminWallMeshBuilder.ts";
 import { polygonArea } from "../project-loader/engine/regions/Polygon.ts";
 import {
+    addWallLoopToStructure,
+    addWallSegmentBetweenPoints,
     addWallSegmentToStructure,
     createManagedStructureFromExteriorOutline,
     getExteriorWallOutline,
     findOrCreateCorner,
+    getStructureCornerCandidates,
+    getUniqueCornersById,
     findNearestWallEndpoint,
     getHostedWallElementError,
+    getWallMovementAxis,
+    constrainWallMovementDelta,
+    snapAxisAlignedWallDelta,
     getRoomPreviewGeometry,
     findSegmentIntersections,
     hasPartialPolygonOverlap,
+    normalizeStructure,
     moveStructureCorner,
     moveStructureWall,
+    moveStructureWallAnchored,
     moveStructureWalls,
     mergeCollinearWalls,
+    reconcileFloorFinishAssignments,
     removeStructureWalls,
     resolveWallDrawingPoint,
     removeDuplicateWalls,
+    splitWall,
+    splitStructureWallAtPoint,
+    snapPointToStructure,
     snap90Degrees,
     snapToCorner,
     snapToGrid,
     wallSurfaceArea
 } from "./structureGeometry.ts";
-import { createManagedStructure } from "./structureTypes.ts";
+import {
+    createManagedStructure,
+    loadManagedEditorFloors,
+    serializeManagedStructureProject
+} from "./structureTypes.ts";
 import {
     createStructureHistoryEntry,
     redoStructureHistory,
     undoStructureHistory
 } from "./staircaseHistory.ts";
 import { calculateBuildElementPlacement } from "./buildElementPlacement.ts";
-import { solveRegions } from "../project-loader/engine/regions/RegionSolver.ts";
+import { computeRooms, solveRegions } from "../project-loader/engine/regions/RegionSolver.ts";
 import { createAdminFloorGeometry } from "../project-loader/loader-components/floorGeometry.ts";
 
 function solveStructureRegions(structure) {
     return solveRegions(
-        structure.corners.map(corner => ({
-            id: corner.id,
-            position: new Vector3(corner.position.x, 0, corner.position.z)
-        })),
-        structure.walls.map(wall => ({
-            id: wall.id,
-            start: { id: wall.start.id, position: new Vector3(wall.start.position.x, 0, wall.start.position.z) },
-            end: { id: wall.end.id, position: new Vector3(wall.end.position.x, 0, wall.end.position.z) }
-        }))
+        engineCorners(structure),
+        engineWalls(structure)
     );
+}
+
+function engineCorners(structure) {
+    return structure.corners.map(corner => ({
+        id: corner.id,
+        position: new Vector3(corner.position.x, 0, corner.position.z)
+    }));
+}
+
+function engineWalls(structure) {
+    return structure.walls.map(wall => ({
+        id: wall.id,
+        start: {
+            id: wall.start.id,
+            position: new Vector3(wall.start.position.x, 0, wall.start.position.z)
+        },
+        end: {
+            id: wall.end.id,
+            position: new Vector3(wall.end.position.x, 0, wall.end.position.z)
+        }
+    }));
+}
+
+function computeStructureRooms(structure, options = {}) {
+    return computeRooms(engineWalls(structure), {
+        corners: engineCorners(structure),
+        ...options
+    });
 }
 
 function assertFloorTriangulation(regions) {
@@ -59,12 +97,17 @@ function assertFloorTriangulation(regions) {
         assert.ok(positions && positions.count >= 3);
         assert.ok(indices && indices.count >= 3);
         assert.ok([...positions.array].every(Number.isFinite));
+        let geometryArea = 0;
         for (let index = 0; index < indices.count; index += 3) {
             const a = new Vector3().fromBufferAttribute(positions, indices.getX(index));
             const b = new Vector3().fromBufferAttribute(positions, indices.getX(index + 1));
             const c = new Vector3().fromBufferAttribute(positions, indices.getX(index + 2));
             assert.ok(b.clone().sub(a).cross(c.clone().sub(a)).lengthSq() > 0);
+            geometryArea +=
+                Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
         }
+
+        assert.ok(Math.abs(geometryArea - Math.abs(region.area)) < 0.001);
         meshes.push({
             area: Math.abs(region.area),
             vertexCount: positions.count,
@@ -74,6 +117,63 @@ function assertFloorTriangulation(regions) {
     }
     return meshes;
 }
+
+test("axis-aligned wall drags move perpendicular to the wall while diagonal drags stay unconstrained", () => {
+    const horizontal = {
+        id: "horizontal",
+        start: { id: "h-start", position: { x: 0, y: 0, z: 2 } },
+        end: { id: "h-end", position: { x: 4, y: 0, z: 2 } }
+    };
+    const vertical = {
+        id: "vertical",
+        start: { id: "v-start", position: { x: 3, y: 0, z: 0 } },
+        end: { id: "v-end", position: { x: 3, y: 0, z: 4 } }
+    };
+    const diagonal = {
+        id: "diagonal",
+        start: { id: "d-start", position: { x: 0, y: 0, z: 0 } },
+        end: { id: "d-end", position: { x: 4, y: 0, z: 3 } }
+    };
+
+    assert.equal(getWallMovementAxis(horizontal), "z");
+    assert.equal(getWallMovementAxis(vertical), "x");
+    assert.equal(getWallMovementAxis(diagonal), null);
+    assert.deepEqual(constrainWallMovementDelta({ x: 1.5, z: -0.75 }, "x"), { x: 1.5, z: 0 });
+    assert.deepEqual(constrainWallMovementDelta({ x: 1.5, z: -0.75 }, "z"), { x: 0, z: -0.75 });
+    assert.deepEqual(constrainWallMovementDelta({ x: 1.5, z: -0.75 }, null), { x: 1.5, z: -0.75 });
+});
+
+test("horizontal wall snapping changes only Z and preserves its X coordinates", () => {
+    const wall = {
+        id: "moving",
+        start: { id: "moving-start", position: { x: 0.1, y: 0, z: 0 } },
+        end: { id: "moving-end", position: { x: 2.1, y: 0, z: 0 } }
+    };
+    const target = { id: "target", position: { x: 0.12, y: 0, z: 1.05 } };
+    const structure = {
+        snapEnabled: true,
+        gridSize: 0,
+        corners: [wall.start, wall.end, target],
+        walls: [
+            wall,
+            {
+                id: "target-wall",
+                start: target,
+                end: { id: "target-end", position: { x: 1.12, y: 0, z: 1.05 } }
+            }
+        ]
+    };
+    const snapped = snapAxisAlignedWallDelta(
+        structure,
+        wall.id,
+        { x: 0.8, z: 0.99 },
+        "z",
+        0.08
+    );
+
+    assert.equal(snapped.x, 0);
+    assert.ok(Math.abs(snapped.z - 1.05) < 1e-10);
+});
 
 function addRectangularRoom(structure, minX, minZ, maxX, maxZ, prefix) {
     const corners = [
@@ -187,9 +287,634 @@ function addWallAtPoints(structure, startPosition, endPosition) {
     );
 }
 
+function addWallAs2DDraft(structure, startPosition, endPosition) {
+    return addWallSegmentBetweenPoints(structure, startPosition, endPosition);
+}
+
+function addRoomAs2DDraft(structure, minX, minZ, maxX, maxZ) {
+    return addWallLoopToStructure(structure, [
+        { x: minX, y: 0, z: minZ },
+        { x: maxX, y: 0, z: minZ },
+        { x: maxX, y: 0, z: maxZ },
+        { x: minX, y: 0, z: maxZ }
+    ]);
+}
+
 test("grid and corner snapping match source geometry conventions", () => {
     assert.deepEqual(snapToGrid({ x: 0.63, y: 0, z: -0.62 }, 0.25), { x: 0.75, y: 0, z: -0.5 });
     assert.deepEqual(snapToCorner({ x: 1.02, y: 0, z: 0 }, [{ id: "a", position: { x: 1, y: 0, z: 0 } }]), { x: 1, y: 0, z: 0 });
+});
+
+test("connected 2D wall drawing reuses the shared corner without duplicating records", () => {
+    let structure = createManagedStructure("project", "Plan", "owner");
+    structure = addWallAs2DDraft(
+        structure,
+        { x: 0, y: 0, z: 0 },
+        { x: 4, y: 0, z: 0 }
+    );
+    const sharedCornerId = structure.walls[0].end.id;
+    structure = addWallAs2DDraft(
+        structure,
+        { x: 4, y: 0, z: 0 },
+        { x: 4, y: 0, z: 4 }
+    );
+
+    assert.equal(structure.walls.length, 2);
+    assert.equal(structure.walls[1].start.id, sharedCornerId);
+    assert.equal(new Set(structure.corners.map(corner => corner.id)).size, structure.corners.length);
+    assert.equal(structure.corners.filter(corner => corner.id === sharedCornerId).length, 1);
+});
+
+test("2D room drawing reuses existing shared wall endpoints", () => {
+    let structure = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4
+    );
+    structure = addRoomAs2DDraft(structure, 4, 0, 8, 4);
+
+    assert.equal(new Set(structure.corners.map(corner => corner.id)).size, structure.corners.length);
+    assert.deepEqual(solveStructureRegions(structure).map(region => Math.abs(region.area)).sort(), [16, 16]);
+});
+
+test("nested room drawing preserves containment holes and subtracts child areas in either order", () => {
+    const makeNestedRooms = (innerFirst) => {
+        let structure = createManagedStructure("project", "Plan", "owner");
+        if (innerFirst) {
+            structure = addRoomAs2DDraft(structure, 2, 2, 4, 4);
+            structure = addRoomAs2DDraft(structure, 0, 0, 8, 8);
+        } else {
+            structure = addRoomAs2DDraft(structure, 0, 0, 8, 8);
+            structure = addRoomAs2DDraft(structure, 2, 2, 4, 4);
+        }
+        return solveStructureRegions(structure);
+    };
+
+    for (const regions of [makeNestedRooms(false), makeNestedRooms(true)]) {
+        const outer = regions.find(region => region.childRegionIds.length === 1);
+        const inner = regions.find(region => region.parentRegionId === outer?.id);
+
+        assert.ok(outer);
+        assert.ok(inner);
+        assert.equal(outer.boundaryLoops.length, 2);
+        assert.equal(outer.area, 60);
+        assert.equal(inner.area, 4);
+    }
+});
+
+test("three nested wall loops produce immediate holes and non-overlapping 2D and 3D floor areas", () => {
+    const makeNestedRooms = innerFirst => {
+        let structure = createManagedStructure("project", "Plan", "owner");
+        const rooms = [
+            [0, 0, 10, 10],
+            [2, 2, 8, 8],
+            [4, 4, 6, 6]
+        ];
+        for (const [minX, minZ, maxX, maxZ] of innerFirst ? [...rooms].reverse() : rooms) {
+            structure = addRoomAs2DDraft(structure, minX, minZ, maxX, maxZ);
+        }
+        return solveStructureRegions(structure);
+    };
+
+    const outerFirst = makeNestedRooms(false);
+    const innerFirst = makeNestedRooms(true);
+    for (const regions of [outerFirst, innerFirst]) {
+        const outer = regions.find(region => region.parentRegionId === null);
+        const middle = regions.find(region => region.parentRegionId === outer?.id);
+        const inner = regions.find(region => region.parentRegionId === middle?.id);
+
+        assert.ok(outer && middle && inner);
+        assert.equal(outer.childRegionIds.length, 1);
+        assert.equal(middle.childRegionIds.length, 1);
+        assert.equal(outer.boundaryLoops.length, 2);
+        assert.equal(middle.boundaryLoops.length, 2);
+        assert.deepEqual(
+            [outer.area, middle.area, inner.area].sort((a, b) => a - b),
+            [4, 32, 64]
+        );
+        assert.equal(outer.area + middle.area + inner.area, 100);
+        assertFloorTriangulation(regions);
+    }
+
+    assert.deepEqual(
+        outerFirst.map(region => region.id).sort(),
+        innerFirst.map(region => region.id).sort()
+    );
+});
+
+test("room computation planarizes crossing walls and excludes only dangling topology edges", () => {
+    const base = addRectangularRoom(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4,
+        "outer"
+    );
+    const crossingWall = {
+        id: "crossing-wall",
+        start: { id: "cross-start", position: { x: -2, y: 0, z: 2 } },
+        end: { id: "cross-end", position: { x: 6, y: 0, z: 2 } }
+    };
+    const crossingStructure = {
+        ...base,
+        corners: [
+            ...base.corners,
+            crossingWall.start,
+            crossingWall.end
+        ],
+        walls: [...base.walls, crossingWall]
+    };
+    const inputSnapshot = JSON.stringify(crossingStructure);
+    const crossingRegions = computeStructureRooms(crossingStructure);
+
+    assert.deepEqual(crossingRegions.map(region => region.area).sort(), [8, 8]);
+    assert.ok(crossingRegions.every(region =>
+        region.walls.some(wall => wall.id === "crossing-wall")
+    ));
+    assert.ok(crossingRegions[0].adjacentRegionIds.includes(crossingRegions[1].id));
+    for (const x of [0, 4]) {
+        assert.ok(crossingRegions.some(region =>
+            region.corners.some(point => Math.abs(point.x - x) < 1e-9 && point.z === 2)
+        ));
+    }
+    assert.equal(JSON.stringify(crossingStructure), inputSnapshot);
+
+    const danglingWall = {
+        id: "dangling-wall",
+        start: { id: "dangling-start", position: { x: -2, y: 0, z: 2 } },
+        end: { id: "dangling-end", position: { x: 2, y: 0, z: 2 } }
+    };
+    const danglingStructure = {
+        ...base,
+        corners: [...base.corners, danglingWall.start, danglingWall.end],
+        walls: [...base.walls, danglingWall]
+    };
+    const danglingRegions = computeStructureRooms(danglingStructure);
+
+    assert.equal(danglingRegions.length, 1);
+    assert.equal(danglingRegions[0].area, 16);
+    assert.ok(!danglingRegions[0].walls.some(wall => wall.id === "dangling-wall"));
+    assert.ok(danglingStructure.walls.some(wall => wall.id === "dangling-wall"));
+
+    const tJunction = {
+        ...base,
+        corners: [
+            ...base.corners,
+            { id: "partition-start", position: { x: 2, y: 0, z: 0 } },
+            { id: "partition-end", position: { x: 2, y: 0, z: 2 } }
+        ],
+        walls: [...base.walls, {
+            id: "dangling-partition",
+            start: { id: "partition-start", position: { x: 2, y: 0, z: 0 } },
+            end: { id: "partition-end", position: { x: 2, y: 0, z: 2 } }
+        }]
+    };
+    const tJunctionRegions = computeStructureRooms(tJunction);
+    assert.equal(tJunctionRegions.length, 1);
+    assert.equal(tJunctionRegions[0].area, 16);
+
+    const openNetwork = {
+        ...createManagedStructure("project", "Plan", "owner"),
+        corners: [
+            { id: "open-a", position: { x: 0, y: 0, z: 0 } },
+            { id: "open-b", position: { x: 2, y: 0, z: 0 } },
+            { id: "open-c", position: { x: 2, y: 0, z: 2 } }
+        ],
+        walls: [
+            { id: "open-one", start: { id: "open-a", position: { x: 0, y: 0, z: 0 } }, end: { id: "open-b", position: { x: 2, y: 0, z: 0 } } },
+            { id: "open-two", start: { id: "open-b", position: { x: 2, y: 0, z: 0 } }, end: { id: "open-c", position: { x: 2, y: 0, z: 2 } } }
+        ]
+    };
+    assert.equal(computeStructureRooms(openNetwork).length, 0);
+});
+
+test("room planarization is drawing-order independent and joins only within snap tolerance", () => {
+    const structure = {
+        ...createManagedStructure("project", "Plan", "owner"),
+        corners: [
+            { id: "a", position: { x: 0, y: 0, z: 0 } },
+            { id: "b", position: { x: 4, y: 0, z: 0 } },
+            { id: "c", position: { x: 4, y: 0, z: 4 } },
+            { id: "d", position: { x: 0, y: 0, z: 4 } },
+            { id: "c-near", position: { x: 3.9995, y: 0, z: 4 } }
+        ],
+        walls: [
+            { id: "bottom", start: { id: "a", position: { x: 0, y: 0, z: 0 } }, end: { id: "b", position: { x: 4, y: 0, z: 0 } } },
+            { id: "right", start: { id: "b", position: { x: 4, y: 0, z: 0 } }, end: { id: "c", position: { x: 4, y: 0, z: 4 } } },
+            { id: "top", start: { id: "c-near", position: { x: 3.9995, y: 0, z: 4 } }, end: { id: "d", position: { x: 0, y: 0, z: 4 } } },
+            { id: "left", start: { id: "d", position: { x: 0, y: 0, z: 4 } }, end: { id: "a", position: { x: 0, y: 0, z: 0 } } }
+        ]
+    };
+    const original = JSON.stringify(structure);
+    const forward = computeStructureRooms(structure);
+    const reversed = computeStructureRooms({
+        ...structure,
+        walls: [...structure.walls].reverse()
+    });
+
+    assert.equal(forward.length, 1);
+    assert.ok(Math.abs(forward[0].area - 16) < 0.01);
+    assert.deepEqual(
+        forward.map(region => [region.id, region.area]),
+        reversed.map(region => [region.id, region.area])
+    );
+    assert.equal(JSON.stringify(structure), original);
+
+    const outsideTolerance = computeStructureRooms({
+        ...structure,
+        walls: structure.walls.map(wall => wall.id === "top"
+            ? {
+                ...wall,
+                start: {
+                    ...wall.start,
+                    position: { x: 3.99, y: 0, z: 4 }
+                }
+            }
+            : wall
+        )
+    });
+    assert.equal(outsideTolerance.length, 0);
+});
+
+test("overlapping and reversed wall records share planarized room edges with source references", () => {
+    const base = addRectangularRoom(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4,
+        "room"
+    );
+    const bottom = base.walls.find(wall =>
+        wall.start.position.z === 0 && wall.end.position.z === 0
+    );
+    assert.ok(bottom);
+    const duplicate = {
+        ...bottom,
+        id: "reversed-duplicate",
+        start: bottom.end,
+        end: bottom.start
+    };
+    const partialOverlap = {
+        id: "partial-overlap",
+        start: { id: "overlap-a", position: { x: 1, y: 0, z: 0 } },
+        end: { id: "overlap-b", position: { x: 3, y: 0, z: 0 } }
+    };
+    const structure = {
+        ...base,
+        corners: [...base.corners, partialOverlap.start, partialOverlap.end],
+        walls: [...base.walls, duplicate, partialOverlap]
+    };
+    const sourceWalls = engineWalls(structure);
+    const originalPartialWall = sourceWalls.find(wall => wall.id === "partial-overlap");
+    originalPartialWall.structuralTag = "interior-finish";
+    const [region] = computeRooms(sourceWalls, {
+        corners: engineCorners(structure)
+    });
+
+    assert.ok(region);
+    assert.equal(region.area, 16);
+    assert.ok(region.walls.some(wall => wall.id === "reversed-duplicate"));
+    assert.ok(region.walls.some(wall => wall.id === "partial-overlap"));
+    assert.equal(region.walls.find(wall => wall.id === "partial-overlap"), originalPartialWall);
+    assert.equal(region.walls.find(wall => wall.id === "partial-overlap").structuralTag, "interior-finish");
+});
+
+test("floor finish follows an equivalent wall-derived region and survives serialization", () => {
+    let previous = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        8,
+        8
+    );
+    const previousRegion = solveStructureRegions(previous)[0];
+    previous = {
+        ...previous,
+        floorFinishes: { [previousRegion.id]: "oak-floor" }
+    };
+
+    const next = addWallAs2DDraft(
+        previous,
+        { x: -2, y: 0, z: 4 },
+        { x: 0, y: 0, z: 4 }
+    );
+    const nextRegion = solveStructureRegions(next)[0];
+    assert.notEqual(nextRegion.id, previousRegion.id);
+
+    const reconciled = reconcileFloorFinishAssignments(previous, next);
+    assert.deepEqual(reconciled.floorFinishes, { [nextRegion.id]: "oak-floor" });
+
+    const floor = { floorId: "floor-1", name: "1st Floor", structure: reconciled };
+    const saved = serializeManagedStructureProject(
+        [floor],
+        floor.floorId,
+        "Plan",
+        "2026-12-03T00:00:00.000Z"
+    );
+    const loaded = loadManagedEditorFloors(saved);
+    assert.deepEqual(loaded.floors[0].structure.floorFinishes, reconciled.floorFinishes);
+});
+
+test("floor finish remains associated after moving a room boundary wall", () => {
+    let previous = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        8,
+        8
+    );
+    const previousRegion = solveStructureRegions(previous)[0];
+    previous = {
+        ...previous,
+        floorFinishes: { [previousRegion.id]: "oak-floor" }
+    };
+
+    const movedWallId = previous.walls[1].id;
+    const next = moveStructureWall(previous, movedWallId, { x: 2, z: 0 });
+    const nextRegion = solveStructureRegions(next)[0];
+    const reconciled = reconcileFloorFinishAssignments(previous, next);
+
+    assert.notEqual(nextRegion.id, previousRegion.id);
+    assert.deepEqual(reconciled.floorFinishes, { [nextRegion.id]: "oak-floor" });
+});
+
+test("splitting a finished room assigns its finish to one deterministic child region", () => {
+    let previous = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        8,
+        8
+    );
+    const previousRegion = solveStructureRegions(previous)[0];
+    previous = {
+        ...previous,
+        floorFinishes: { [previousRegion.id]: "stone-floor" }
+    };
+
+    const next = addWallAs2DDraft(
+        previous,
+        { x: 4, y: 0, z: 0 },
+        { x: 4, y: 0, z: 8 }
+    );
+    const regions = solveStructureRegions(next);
+    assert.equal(regions.length, 2);
+
+    const reconciled = reconcileFloorFinishAssignments(previous, next);
+    const assignedRegions = regions.filter(
+        region => reconciled.floorFinishes[region.id] === "stone-floor"
+    );
+    assert.equal(assignedRegions.length, 1);
+    assert.equal(Object.keys(reconciled.floorFinishes).length, 1);
+});
+
+test("merging differently finished adjacent rooms preserves the unapplied assignment", () => {
+    let structure = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4
+    );
+    structure = addRoomAs2DDraft(structure, 4, 0, 8, 4);
+    const regions = solveStructureRegions(structure);
+    assert.equal(regions.length, 2);
+    structure = {
+        ...structure,
+        floorFinishes: {
+            [regions[0].id]: "oak-floor",
+            [regions[1].id]: "stone-floor"
+        }
+    };
+
+    const sharedWallId = regions[0].walls.find(wall =>
+        regions[1].walls.some(other => other.id === wall.id)
+    )?.id;
+    assert.ok(sharedWallId);
+    const removal = removeStructureWalls(structure, [sharedWallId]);
+    const merged = reconcileFloorFinishAssignments(structure, removal.structure);
+    const [mergedRegion] = solveStructureRegions(merged);
+
+    assert.ok(mergedRegion);
+    assert.ok(["oak-floor", "stone-floor"].includes(merged.floorFinishes[mergedRegion.id]));
+    assert.ok(
+        Object.entries(merged.floorFinishes).some(
+            ([roomId, materialId]) =>
+                roomId !== mergedRegion.id &&
+                ["oak-floor", "stone-floor"].includes(materialId)
+        )
+    );
+});
+
+test("partition wall movement, deletion, and history regenerate the same wall-derived floor regions", () => {
+    const floorId = "floor-room-history";
+    const base = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4
+    );
+    const split = addWallAs2DDraft(
+        base,
+        { x: 2, y: 0, z: 0 },
+        { x: 2, y: 0, z: 4 }
+    );
+    const partition = split.walls.find(wall =>
+        wall.start.position.x === 2 &&
+        wall.end.position.x === 2
+    );
+    assert.ok(partition);
+    assert.deepEqual(solveStructureRegions(split).map(region => region.area).sort(), [8, 8]);
+
+    const moved = moveStructureWall(split, partition.id, { x: 0.5, z: 0 });
+    assert.equal(solveStructureRegions(moved).length, 2);
+    assert.equal(
+        solveStructureRegions(moved).reduce((total, region) => total + region.area, 0),
+        16
+    );
+
+    const deletion = removeStructureWalls(moved, [partition.id]).structure;
+    assert.deepEqual(solveStructureRegions(deletion).map(region => region.area), [16]);
+
+    const entries = [
+        createStructureHistoryEntry(floorId, base, split),
+        createStructureHistoryEntry(floorId, split, moved),
+        createStructureHistoryEntry(floorId, moved, deletion)
+    ];
+    let transition = undoStructureHistory(
+        [{ floorId, name: "1st Floor", structure: deletion }],
+        { [floorId]: entries },
+        {},
+        floorId
+    );
+    assert.equal(solveStructureRegions(transition.floors[0].structure).length, 2);
+    transition = undoStructureHistory(
+        transition.floors,
+        transition.historyByFloor,
+        transition.futureByFloor,
+        floorId
+    );
+    transition = undoStructureHistory(
+        transition.floors,
+        transition.historyByFloor,
+        transition.futureByFloor,
+        floorId
+    );
+    assert.equal(solveStructureRegions(transition.floors[0].structure).length, 1);
+    assert.equal(solveStructureRegions(transition.floors[0].structure)[0].area, 16);
+
+    transition = redoStructureHistory(
+        transition.floors,
+        transition.historyByFloor,
+        transition.futureByFloor,
+        floorId
+    );
+    transition = redoStructureHistory(
+        transition.floors,
+        transition.historyByFloor,
+        transition.futureByFloor,
+        floorId
+    );
+    transition = redoStructureHistory(
+        transition.floors,
+        transition.historyByFloor,
+        transition.futureByFloor,
+        floorId
+    );
+    assert.equal(solveStructureRegions(transition.floors[0].structure).length, 1);
+    assert.equal(solveStructureRegions(transition.floors[0].structure)[0].area, 16);
+});
+
+test("snapping to an existing structural corner preserves its ID", () => {
+    const existing = { id: "corner-existing", position: { x: 2, y: 0, z: 3 } };
+    const structure = {
+        ...createManagedStructure("project", "Plan", "owner"),
+        corners: [existing],
+        walls: [{
+            id: "wall-existing",
+            start: existing,
+            end: { id: "corner-other", position: { x: 5, y: 0, z: 3 } }
+        }]
+    };
+    const candidates = getStructureCornerCandidates(structure);
+    const result = findOrCreateCorner({ x: 2.01, y: 0, z: 3 }, candidates);
+
+    assert.equal(result.corner.id, "corner-existing");
+    assert.equal(result.corners.filter(corner => corner.id === "corner-existing").length, 1);
+});
+
+test("2D drafting snaps to endpoints, wall lines, and alignments without grid snapping", () => {
+    const start = { id: "snap-start", position: { x: 0, y: 0, z: 0 } };
+    const end = { id: "snap-end", position: { x: 4, y: 0, z: 0 } };
+    const structure = {
+        ...createManagedStructure("project", "Plan", "owner"),
+        gridSize: 1,
+        snapEnabled: true,
+        corners: [start, end],
+        walls: [{ id: "snap-wall", start, end }]
+    };
+
+    const endpoint = snapPointToStructure(
+        { x: 0.04, y: 0, z: 0.03 },
+        structure,
+        0.1
+    );
+    assert.equal(endpoint.cornerId, "snap-start");
+    assert.deepEqual(endpoint.point, start.position);
+
+    const wall = snapPointToStructure(
+        { x: 2, y: 0, z: 0.05 },
+        structure,
+        0.1
+    );
+    assert.equal(wall.wallId, "snap-wall");
+    assert.deepEqual(wall.point, { x: 2, y: 0, z: 0 });
+
+    const aligned = snapPointToStructure(
+        { x: 0.05, y: 0, z: 1.37 },
+        structure,
+        0.1,
+        false
+    );
+    assert.equal(aligned.alignedX, 0);
+    assert.equal(aligned.point.x, 0);
+    assert.equal(aligned.point.z, 1.37);
+
+    const freePoint = { x: 0.53, y: 0, z: 0.47 };
+    assert.deepEqual(
+        snapPointToStructure(freePoint, {
+            corners: [],
+            walls: []
+        }, 0.1).point,
+        freePoint
+    );
+});
+
+test("wall-based drafting snap reuses a host boundary and splits it at the committed junction", () => {
+    let structure = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4
+    );
+    const host = structure.walls[0];
+    const snappedStart = snapPointToStructure(
+        { x: 2, y: 0, z: host.start.position.z + 0.04 },
+        structure,
+        0.1
+    );
+
+    assert.equal(snappedStart.wallId, host.id);
+    structure = addWallAs2DDraft(
+        structure,
+        snappedStart.point,
+        { x: 2, y: 0, z: 2 }
+    );
+
+    assert.equal(structure.corners.filter(corner =>
+        Math.abs(corner.position.x - 2) < 0.001 &&
+        Math.abs(corner.position.z - host.start.position.z) < 0.001
+    ).length, 1);
+    assert.equal(structure.walls.length, 6);
+    assert.equal(solveStructureRegions(structure).length, 1);
+});
+
+test("intersection splitting in 2D wall drawing keeps corner records unique", () => {
+    let structure = addRoomAs2DDraft(
+        createManagedStructure("project", "Plan", "owner"),
+        0,
+        0,
+        4,
+        4
+    );
+    structure = addWallAs2DDraft(
+        structure,
+        { x: 0, y: 0, z: 2 },
+        { x: 4, y: 0, z: 2 }
+    );
+
+    assert.equal(new Set(structure.corners.map(corner => corner.id)).size, structure.corners.length);
+    assert.equal(structure.walls.length, 7);
+    assert.equal(solveStructureRegions(structure).length, 2);
+});
+
+test("issue corner markers can render one stable marker per duplicated corner ID", () => {
+    const duplicated = [
+        { id: "corner-invalid", position: { x: 0, y: 0, z: 0 } },
+        { id: "corner-invalid", position: { x: 1, y: 0, z: 0 } },
+        { id: "corner-other", position: { x: 2, y: 0, z: 0 } }
+    ];
+    const markers = getUniqueCornersById(duplicated);
+    const keys = markers.map(corner => `validation-corner:${corner.id}`);
+
+    assert.deepEqual(markers.map(corner => corner.id), ["corner-invalid", "corner-other"]);
+    assert.equal(new Set(keys).size, keys.length);
 });
 
 test("90-degree snapping preserves aligned axis", () => {
@@ -272,6 +997,78 @@ test("moving a wall preserves connected geometry and hosted element positions", 
     assert.match(getHostedWallElementError(shortened), /no longer fits/);
 });
 
+test("anchored wall dragging planarizes a T-junction and stretches only direct neighbors", () => {
+    let structure = createManagedStructure("project-1", "Plan", "client-1");
+    const hostStart = { id: "host-start", position: { x: 0, y: 0, z: 0 } };
+    const junction = { id: "junction", position: { x: 0, y: 0, z: 2 } };
+    const hostEnd = { id: "host-end", position: { x: 0, y: 0, z: 5 } };
+    const selectedEnd = { id: "selected-end", position: { x: 4, y: 0, z: 2 } };
+    const neighborEnd = { id: "neighbor-end", position: { x: 4, y: 0, z: 4 } };
+    const remoteEnd = { id: "remote-end", position: { x: 5, y: 0, z: 4 } };
+    structure = {
+        ...structure,
+        corners: [hostStart, junction, hostEnd, selectedEnd, neighborEnd, remoteEnd],
+        walls: [
+            { id: "host-lower", start: hostStart, end: junction },
+            { id: "host-upper", start: junction, end: hostEnd },
+            { id: "selected", start: junction, end: selectedEnd },
+            { id: "corner-neighbor", start: selectedEnd, end: neighborEnd },
+            { id: "remote", start: neighborEnd, end: remoteEnd }
+        ]
+    };
+
+    const moved = moveStructureWallAnchored(structure, "selected", { x: 0.2, z: 0.5 });
+
+    assert.deepEqual(moved.walls.find(wall => wall.id === "host-lower").start.position, hostStart.position);
+    assert.deepEqual(moved.walls.find(wall => wall.id === "host-lower").end.position, {
+        x: 0, y: 0, z: 2.5
+    });
+    assert.deepEqual(moved.walls.find(wall => wall.id === "host-upper").end.position, hostEnd.position);
+    assert.deepEqual(moved.walls.find(wall => wall.id === "selected").start.position, {
+        x: 0, y: 0, z: 2.5
+    });
+    assert.deepEqual(moved.walls.find(wall => wall.id === "selected").end.position, {
+        x: 4, y: 0, z: 2.5
+    });
+    assert.deepEqual(moved.walls.find(wall => wall.id === "corner-neighbor").end.position, neighborEnd.position);
+    assert.deepEqual(moved.walls.find(wall => wall.id === "remote").start.position, neighborEnd.position);
+    assert.ok(Math.abs(
+        Math.hypot(
+            moved.walls.find(wall => wall.id === "corner-neighbor").end.position.x -
+                moved.walls.find(wall => wall.id === "corner-neighbor").start.position.x,
+            moved.walls.find(wall => wall.id === "corner-neighbor").end.position.z -
+                moved.walls.find(wall => wall.id === "corner-neighbor").start.position.z
+        ) - 1.5
+    ) < 1e-8);
+});
+
+test("anchored wall movement keeps unattached endpoints moving and parallel anchors deterministic", () => {
+    let structure = createManagedStructure("project-1", "Plan", "client-1");
+    const start = { id: "start", position: { x: 0, y: 0, z: 0 } };
+    const end = { id: "end", position: { x: 3, y: 0, z: 0 } };
+    const anchorEnd = { id: "anchor-end", position: { x: -2, y: 0, z: 0 } };
+    structure = {
+        ...structure,
+        corners: [start, end, anchorEnd],
+        walls: [
+            { id: "moving", start, end },
+            { id: "parallel-anchor", start: anchorEnd, end: start }
+        ]
+    };
+
+    const first = moveStructureWallAnchored(structure, "moving", { x: 0, z: 1 });
+    const second = moveStructureWallAnchored(structure, "moving", { x: 0, z: 1 });
+
+    assert.deepEqual(first, second);
+    assert.ok(first.walls.every(wall =>
+        [wall.start.position, wall.end.position].every(point =>
+            Number.isFinite(point.x) && Number.isFinite(point.z)
+        )
+    ));
+    assert.deepEqual(first.walls.find(wall => wall.id === "parallel-anchor").start.position, anchorEnd.position);
+    assert.deepEqual(first.walls.find(wall => wall.id === "parallel-anchor").end.position, start.position);
+});
+
 test("moving an endpoint updates every connected wall and keeps the shared corner identity", () => {
     let structure = createManagedStructure("project-1", "Plan", "client-1");
     const a = { id: "a", position: { x: 0, y: 0, z: 0 } };
@@ -308,6 +1105,105 @@ test("moving an endpoint updates every connected wall and keeps the shared corne
         x: 3,
         y: 0,
         z: -1
+    });
+
+    test("splitting a wall keeps its ID, attached elements, finishes, and room area", () => {
+        let structure = createManagedStructure("project-1", "Plan", "client-1");
+        structure = addRectangularRoom(structure, 0, 0, 4, 3, "split-room");
+        const sourceWall = structure.walls.find(wall =>
+            wall.start.position.z === 0 && wall.end.position.z === 0
+        );
+        structure = {
+            ...structure,
+            doors: [{
+                id: "door-left",
+                assetId: "door-asset",
+                wallId: sourceWall.id,
+                position: { x: 0.8, y: 1, z: 0 },
+                rotationY: 0,
+                width: 0.8,
+                height: 2,
+                depth: 0.15
+            }],
+            windows: [{
+                id: "window-right",
+                assetId: "window-asset",
+                wallId: sourceWall.id,
+                position: { x: 3.2, y: 1.5, z: 0 },
+                rotationY: 0,
+                width: 0.8,
+                height: 1,
+                depth: 0.15
+            }],
+            openings: [{
+                id: "opening-right",
+                wallId: sourceWall.id,
+                position: { x: 3.2, y: 1, z: 0 },
+                rotationY: 0,
+                width: 0.8,
+                height: 1,
+                depth: 0.15,
+                shape: "rectangle"
+            }],
+            wallFinishes: { ...structure.wallFinishes, [sourceWall.id]: { inside: "paint" } }
+        };
+        const areaBefore = solveStructureRegions(structure).reduce(
+            (sum, region) => sum + Math.abs(region.area),
+            0
+        );
+
+        const result = splitStructureWallAtPoint(structure, sourceWall.id, {
+            x: 2, y: 0, z: 0
+        });
+
+        assert.ok(result);
+        assert.equal(result.firstWallId, sourceWall.id);
+        assert.notEqual(result.secondWallId, sourceWall.id);
+        assert.equal(result.structure.walls.filter(wall =>
+            wall.id === result.firstWallId || wall.id === result.secondWallId
+        ).length, 2);
+        assert.equal(result.structure.doors[0].wallId, result.firstWallId);
+        assert.equal(result.structure.windows[0].wallId, result.secondWallId);
+        assert.equal(result.structure.openings[0].wallId, result.secondWallId);
+        assert.deepEqual(result.structure.wallFinishes[result.secondWallId], { inside: "paint" });
+        assert.equal(getHostedWallElementError(result.structure), null);
+        assert.ok(Math.abs(
+            solveStructureRegions(result.structure).reduce(
+                (sum, region) => sum + Math.abs(region.area),
+                0
+            ) - areaBefore
+        ) < 1e-8);
+        assert.equal(splitStructureWallAtPoint(
+            structure,
+            sourceWall.id,
+            { x: sourceWall.start.position.x, y: 0, z: sourceWall.start.position.z }
+        ), null);
+    });
+
+    test("drawing a wall endpoint onto a host wall creates a shared T-junction", () => {
+        let structure = createManagedStructure("project-1", "Plan", "client-1");
+        const hostStart = { id: "host-start", position: { x: 0, y: 0, z: 0 } };
+        const hostEnd = { id: "host-end", position: { x: 0, y: 0, z: 4 } };
+        structure = {
+            ...structure,
+            corners: [hostStart, hostEnd],
+            walls: [{ id: "host", start: hostStart, end: hostEnd }]
+        };
+        const branchStart = { id: "branch-start", position: { x: -2, y: 0, z: 2 } };
+        const junction = { id: "junction", position: { x: 0, y: 0, z: 2 } };
+
+        const next = addWallSegmentToStructure(structure, branchStart, junction);
+        const hostSegments = next.walls.filter(wall =>
+            wall.id === "host" || wall.start.id === "junction" || wall.end.id === "junction"
+        ).filter(wall => wall.start.position.x === 0 && wall.end.position.x === 0);
+
+        assert.equal(hostSegments.length, 2);
+        assert.equal(hostSegments.filter(wall =>
+            wall.start.id === wall.end.id
+        ).length, 0);
+        assert.ok(hostSegments.every(wall =>
+            wall.start.id === junction.id || wall.end.id === junction.id
+        ));
     });
 
     test("moving an endpoint onto another endpoint merges their corner identity", () => {
@@ -742,6 +1638,58 @@ test("duplicate walls are removed and collinear walls are merged", () => {
     assert.equal(merged.walls.length, 1);
 });
 
+test("wall splitting preserves properties and the original ID on the first segment", () => {
+    const wall = {
+        id: "host-wall",
+        structuralTag: "exterior",
+        start: { id: "start", position: { x: 0, y: 0, z: 0 } },
+        end: { id: "end", position: { x: 4, y: 0, z: 0 } }
+    };
+    const splitCorner = {
+        id: "middle",
+        position: { x: 2, y: 0, z: 0 }
+    };
+
+    const [first, second] = splitWall(wall, splitCorner);
+
+    assert.equal(first.id, wall.id);
+    assert.notEqual(second.id, wall.id);
+    assert.equal(first.structuralTag, "exterior");
+    assert.equal(second.structuralTag, "exterior");
+});
+
+test("normalization retains collinear wall IDs when hosted elements or finishes depend on them", () => {
+    const start = { id: "start", position: { x: 0, y: 0, z: 0 } };
+    const middle = { id: "middle", position: { x: 2, y: 0, z: 0 } };
+    const end = { id: "end", position: { x: 4, y: 0, z: 0 } };
+    const structure = {
+        ...createManagedStructure("project", "Plan", "owner"),
+        corners: [start, middle, end],
+        walls: [
+            { id: "first", start, end: middle, propertyA: "kept" },
+            { id: "second", start: middle, end, propertyB: "kept" }
+        ],
+        doors: [{
+            id: "door",
+            assetId: "door-asset",
+            wallId: "second",
+            position: { x: 3, y: 0, z: 0 },
+            rotationY: 0,
+            width: 0.8,
+            height: 2,
+            depth: 0.1
+        }],
+        wallFinishes: { second: { inside: "paint" } }
+    };
+
+    const normalized = normalizeStructure(structure);
+
+    assert.deepEqual(normalized.walls.map(wall => wall.id).sort(), ["first", "second"]);
+    assert.equal(normalized.walls.find(wall => wall.id === "first").propertyA, "kept");
+    assert.equal(normalized.walls.find(wall => wall.id === "second").propertyB, "kept");
+    assert.equal(normalized.reassignedElements.doors[0].wallId, "second");
+});
+
 test("room wall segments share corners and create a closed rectangle", () => {
     let structure = createManagedStructure("p1", "Plan", "owner");
     const points = [
@@ -926,6 +1874,7 @@ test("wall segment insertion splits existing walls at intersections", () => {
         corners: [start, end, north, south],
         walls: [{
             id: "existing",
+            wallClass: "rated",
             start: { id: north.id, position: north.position },
             end: { id: south.id, position: south.position }
         }]
@@ -935,6 +1884,41 @@ test("wall segment insertion splits existing walls at intersections", () => {
 
     assert.equal(structure.walls.length, 4);
     assert.equal(structure.corners.length, 5);
+    const splitSections = structure.walls.filter(wall =>
+        Math.abs(wall.start.position.x) < 0.001 &&
+        Math.abs(wall.end.position.x) < 0.001
+    );
+    assert.equal(splitSections.length, 2);
+    assert.ok(splitSections.every(wall => wall.wallClass === "rated"));
+});
+
+test("intersection edits identify hosted elements that no longer fit on a split wall", () => {
+    let structure = createManagedStructure("project", "Plan", "owner");
+    const start = { id: "host-start", position: { x: 0, y: 0, z: 0 } };
+    const end = { id: "host-end", position: { x: 0, y: 0, z: 4 } };
+    structure = {
+        ...structure,
+        corners: [start, end],
+        walls: [{ id: "host-wall", start, end }],
+        doors: [{
+            id: "door-at-junction",
+            assetId: "door-asset",
+            wallId: "host-wall",
+            position: { x: 0, y: 0, z: 2 },
+            rotationY: 0,
+            width: 1,
+            height: 2,
+            depth: 0.1
+        }]
+    };
+
+    const next = addWallAs2DDraft(
+        structure,
+        { x: -1, y: 0, z: 2 },
+        { x: 1, y: 0, z: 2 }
+    );
+
+    assert.match(getHostedWallElementError(next), /door-at-junction.*no longer fits/);
 });
 
 test("a wall intersecting both sides of a room splits its boundary into two valid floors", () => {

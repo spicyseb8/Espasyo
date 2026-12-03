@@ -78,9 +78,26 @@ function locationOfWall(wall: StructureWall): { x: number; z: number } {
 function issueId(
     floorId: string,
     code: string,
-    entityIds: string[]
+    severity: StructuralIssueSeverity,
+    message: string,
+    location: { x: number; z: number },
+    entities: Pick<
+        StructuralValidationIssue,
+        "wallIds" | "cornerIds" | "roomIds" | "stairIds" | "elementIds"
+    >
 ): string {
-    return `${floorId}:${code}:${[...entityIds].sort().join(":") || "layout"}`;
+    return `issue:${JSON.stringify([
+        floorId,
+        code,
+        severity,
+        entities.wallIds,
+        entities.cornerIds,
+        entities.roomIds,
+        entities.stairIds,
+        entities.elementIds,
+        [location.x, location.z],
+        message
+    ])}`;
 }
 
 function createIssue(
@@ -99,13 +116,20 @@ function createIssue(
     const roomIds = [...new Set(entities.roomIds ?? [])].sort();
     const stairIds = [...new Set(entities.stairIds ?? [])].sort();
     const elementIds = [...new Set(entities.elementIds ?? [])].sort();
+    const safeIssueLocation = safeLocation(location);
     return {
-        id: issueId(floorId, code, [...wallIds, ...cornerIds, ...roomIds, ...stairIds, ...elementIds]),
+        id: issueId(floorId, code, severity, message, safeIssueLocation, {
+            wallIds,
+            cornerIds,
+            roomIds,
+            stairIds,
+            elementIds
+        }),
         code,
         severity,
         message,
         floorId,
-        location,
+        location: safeIssueLocation,
         wallIds,
         cornerIds,
         roomIds,
@@ -226,23 +250,6 @@ function engineGeometry(structure: ManagedStructure): {
 }
 
 function getFloorRegions(structure: ManagedStructure): Region[] {
-    const cornerIds = new Set<string>();
-    for (const corner of structure.corners) {
-        if (cornerIds.has(corner.id) || !isFinitePoint(corner.position)) return [];
-        cornerIds.add(corner.id);
-    }
-    const wallIds = new Set<string>();
-    for (const wall of structure.walls) {
-        if (
-            wallIds.has(wall.id) ||
-            !cornerIds.has(wall.start.id) ||
-            !cornerIds.has(wall.end.id) ||
-            !isFinitePoint(wall.start.position) ||
-            !isFinitePoint(wall.end.position) ||
-            planarWallLength(wall) <= GEOMETRY_TOLERANCE
-        ) return [];
-        wallIds.add(wall.id);
-    }
     const geometry = engineGeometry(structure);
     return solveRegions(geometry.corners, geometry.walls);
 }
@@ -276,6 +283,87 @@ function componentWallGroups(walls: StructureWall[]): StructureWall[][] {
         groups.push(group);
     }
     return groups;
+}
+
+function getClosedComponentPolygon(walls: StructureWall[]): Array<{ x: number; y: number; z: number }> | null {
+    if (walls.length < 3 || new Set(walls.map(wall => wall.id)).size !== walls.length) return null;
+
+    const wallsByCorner = new Map<string, StructureWall[]>();
+    for (const wall of walls) {
+        for (const cornerId of [wall.start.id, wall.end.id]) {
+            const connected = wallsByCorner.get(cornerId) ?? [];
+            connected.push(wall);
+            wallsByCorner.set(cornerId, connected);
+        }
+    }
+    if ([...wallsByCorner.values()].some(connected => connected.length !== 2)) return null;
+
+    const startCornerId = [...wallsByCorner.keys()].sort()[0];
+    const polygon: Array<{ x: number; y: number; z: number }> = [];
+    const visitedWallIds = new Set<string>();
+    let currentCornerId = startCornerId;
+    let previousWallId: string | null = null;
+    while (visitedWallIds.size < walls.length) {
+        const nextWall = [...(wallsByCorner.get(currentCornerId) ?? [])]
+            .filter(wall => wall.id !== previousWallId)
+            .sort((a, b) => a.id.localeCompare(b.id))[0];
+        if (!nextWall || visitedWallIds.has(nextWall.id)) return null;
+
+        visitedWallIds.add(nextWall.id);
+        const currentCorner = nextWall.start.id === currentCornerId ? nextWall.start : nextWall.end;
+        const nextCorner = nextWall.start.id === currentCornerId ? nextWall.end : nextWall.start;
+        polygon.push({ ...currentCorner.position });
+        previousWallId = nextWall.id;
+        currentCornerId = nextCorner.id;
+    }
+    if (currentCornerId !== startCornerId || !isSimpleLoop(polygon)) return null;
+    return polygon;
+}
+
+function isSimpleLoop(polygon: Array<{ x: number; z: number }>): boolean {
+    const orientation = (
+        first: { x: number; z: number },
+        second: { x: number; z: number },
+        third: { x: number; z: number }
+    ) => (second.x - first.x) * (third.z - first.z) -
+        (second.z - first.z) * (third.x - first.x);
+    const onSegment = (
+        point: { x: number; z: number },
+        start: { x: number; z: number },
+        end: { x: number; z: number }
+    ) => Math.abs(orientation(start, end, point)) <= GEOMETRY_TOLERANCE &&
+        point.x >= Math.min(start.x, end.x) - GEOMETRY_TOLERANCE &&
+        point.x <= Math.max(start.x, end.x) + GEOMETRY_TOLERANCE &&
+        point.z >= Math.min(start.z, end.z) - GEOMETRY_TOLERANCE &&
+        point.z <= Math.max(start.z, end.z) + GEOMETRY_TOLERANCE;
+
+    for (let firstIndex = 0; firstIndex < polygon.length; firstIndex += 1) {
+        const firstStart = polygon[firstIndex];
+        const firstEnd = polygon[(firstIndex + 1) % polygon.length];
+        for (let secondIndex = firstIndex + 1; secondIndex < polygon.length; secondIndex += 1) {
+            if (
+                secondIndex === firstIndex + 1 ||
+                (firstIndex === 0 && secondIndex === polygon.length - 1)
+            ) continue;
+            const secondStart = polygon[secondIndex];
+            const secondEnd = polygon[(secondIndex + 1) % polygon.length];
+            const firstSideA = orientation(firstStart, firstEnd, secondStart);
+            const firstSideB = orientation(firstStart, firstEnd, secondEnd);
+            const secondSideA = orientation(secondStart, secondEnd, firstStart);
+            const secondSideB = orientation(secondStart, secondEnd, firstEnd);
+            if (
+                (firstSideA > GEOMETRY_TOLERANCE && firstSideB < -GEOMETRY_TOLERANCE ||
+                    firstSideA < -GEOMETRY_TOLERANCE && firstSideB > GEOMETRY_TOLERANCE) &&
+                (secondSideA > GEOMETRY_TOLERANCE && secondSideB < -GEOMETRY_TOLERANCE ||
+                    secondSideA < -GEOMETRY_TOLERANCE && secondSideB > GEOMETRY_TOLERANCE) ||
+                Math.abs(firstSideA) <= GEOMETRY_TOLERANCE && onSegment(secondStart, firstStart, firstEnd) ||
+                Math.abs(firstSideB) <= GEOMETRY_TOLERANCE && onSegment(secondEnd, firstStart, firstEnd) ||
+                Math.abs(secondSideA) <= GEOMETRY_TOLERANCE && onSegment(firstStart, secondStart, secondEnd) ||
+                Math.abs(secondSideB) <= GEOMETRY_TOLERANCE && onSegment(firstEnd, secondStart, secondEnd)
+            ) return false;
+        }
+    }
+    return true;
 }
 
 function isRegionBoundarySimple(region: Region): boolean {
@@ -484,25 +572,44 @@ function validateWalls(
         }
     }
 
-    const degreeByWallId = new Map<string, number>();
-    for (const [cornerId, degree] of degreeByCorner) {
-        if (degree === 1) degreeByWallId.set(cornerId, degree);
-    }
-    for (const group of componentWallGroups(validWalls)) {
-        const freeEndpoints = group.flatMap(wall =>
-            [wall.start, wall.end].filter(corner => degreeByWallId.get(corner.id) === 1)
-        );
-        if (group.length < 3 || freeEndpoints.length === 0) continue;
-        add(createIssue(floorId, "open-room-boundary", "warning",
-            "This connected wall run has open ends and may be an unfinished room boundary.",
-            {
-                x: freeEndpoints.reduce((sum, corner) => sum + corner.position.x, 0) / freeEndpoints.length,
-                z: freeEndpoints.reduce((sum, corner) => sum + corner.position.z, 0) / freeEndpoints.length
-            },
-            {
-                wallIds: group.map(wall => wall.id),
-                cornerIds: freeEndpoints.map(corner => corner.id)
-            }));
+    const reportedEndpointWallPairs = new Set<string>();
+    for (const { wall: endpointWall, endpoint } of endpointRecords) {
+        for (const targetWall of validWalls) {
+            if (endpointWall.id === targetWall.id) continue;
+            const pairId = [endpointWall.id, targetWall.id, endpoint.id].sort().join(":");
+            if (reportedEndpointWallPairs.has(pairId)) continue;
+            reportedEndpointWallPairs.add(pairId);
+
+            const dx = targetWall.end.position.x - targetWall.start.position.x;
+            const dz = targetWall.end.position.z - targetWall.start.position.z;
+            const lengthSquared = dx * dx + dz * dz;
+            const parameter = (
+                (endpoint.position.x - targetWall.start.position.x) * dx +
+                (endpoint.position.z - targetWall.start.position.z) * dz
+            ) / lengthSquared;
+            const endpointParameterTolerance = GEOMETRY_TOLERANCE / Math.sqrt(lengthSquared);
+            if (
+                parameter <= endpointParameterTolerance ||
+                parameter >= 1 - endpointParameterTolerance
+            ) continue;
+            const projection = {
+                x: targetWall.start.position.x + parameter * dx,
+                z: targetWall.start.position.z + parameter * dz
+            };
+            const gap = pointDistance(endpoint.position, projection);
+            if (gap <= GEOMETRY_TOLERANCE || gap > gapDistance) continue;
+
+            add(createIssue(floorId, "nearby-wall-endpoint", "warning",
+                `Free wall endpoint ${endpoint.id} is ${gap.toFixed(3)} m from wall ${targetWall.id}.`,
+                {
+                    x: (endpoint.position.x + projection.x) / 2,
+                    z: (endpoint.position.z + projection.z) / 2
+                },
+                {
+                    wallIds: [endpointWall.id, targetWall.id],
+                    cornerIds: [endpoint.id]
+                }));
+        }
     }
 
     for (const [wallId, finishes] of Object.entries(structure.wallFinishes)) {
@@ -602,13 +709,6 @@ function validateRooms(
                 center,
                 { roomIds: [region.id], wallIds: [missingBoundaryWall] }));
         }
-        if (region.childRegionIds.length > 0) {
-            add(createIssue(floorId, "nested-room-region", "warning",
-                `Room region ${region.id} contains ${region.childRegionIds.length} nested region(s).`,
-                center,
-                { roomIds: [region.id, ...region.childRegionIds] }));
-        }
-
         const duplicateWalls = region.walls.flatMap(wall => exactDuplicateWallIds(wall, structure.walls));
         if (
             region.walls.length >= 3 &&
@@ -630,6 +730,29 @@ function validateRooms(
                 { x: duplicates[0].corners[0].x, z: duplicates[0].corners[0].z },
                 { roomIds: [id] }));
         }
+    }
+
+    const detectedRegionIds = new Set(regionsById.keys());
+    const anchorRegion = [...regions].sort((a, b) => a.id.localeCompare(b.id))[0];
+    const anchorWall = [...structure.walls].sort((a, b) => a.id.localeCompare(b.id))[0];
+    const orphanedFinishLocation = anchorRegion
+        ? anchorRegion.corners.reduce((center, point) => ({
+            x: center.x + point.x / anchorRegion.corners.length,
+            z: center.z + point.z / anchorRegion.corners.length
+        }), { x: 0, z: 0 })
+        : anchorWall
+            ? locationOfWall(anchorWall)
+            : { x: 0, z: 0 };
+    for (const [roomId, materialId] of Object.entries(structure.floorFinishes ?? {})) {
+        if (
+            detectedRegionIds.has(roomId) ||
+            typeof materialId !== "string" ||
+            !materialId.trim()
+        ) continue;
+        add(createIssue(floorId, "orphaned-room-floor-finish", "warning",
+            `Floor finish assignment for room region ${roomId} no longer matches a detected wall-bounded room. The assignment is preserved; reassign it to a current region if needed.`,
+            orphanedFinishLocation,
+            { roomIds: [roomId] }));
     }
 
     const uniqueBoundaryWalls: StructureWall[] = [];
@@ -663,24 +786,28 @@ function validateRooms(
         }
     }
 
-    for (let firstIndex = 0; firstIndex < regions.length; firstIndex += 1) {
-        const first = regions[firstIndex];
-        for (let secondIndex = firstIndex + 1; secondIndex < regions.length; secondIndex += 1) {
-            const second = regions[secondIndex];
-            if (
-                first.adjacentRegionIds.includes(second.id) ||
-                first.parentRegionId === second.id ||
-                second.parentRegionId === first.id
-            ) continue;
-            const firstPolygon = first.corners.map(point => ({ x: point.x, y: 0, z: point.z }));
-            const secondPolygon = second.corners.map(point => ({ x: point.x, y: 0, z: point.z }));
-            if (!hasPartialPolygonOverlap(firstPolygon, secondPolygon)) continue;
+    const closedComponents = componentWallGroups(structure.walls)
+        .map(walls => ({ walls, polygon: getClosedComponentPolygon(walls) }))
+        .filter((component): component is {
+            walls: StructureWall[];
+            polygon: Array<{ x: number; y: number; z: number }>;
+        } => component.polygon !== null);
+    for (let firstIndex = 0; firstIndex < closedComponents.length; firstIndex += 1) {
+        const first = closedComponents[firstIndex];
+        for (let secondIndex = firstIndex + 1; secondIndex < closedComponents.length; secondIndex += 1) {
+            const second = closedComponents[secondIndex];
+            if (!hasPartialPolygonOverlap(first.polygon, second.polygon)) continue;
             add(createIssue(floorId, "overlapping-rooms", "error",
-                `Room regions ${first.id} and ${second.id} overlap without a shared boundary.`,
-                { x: (firstPolygon[0].x + secondPolygon[0].x) / 2, z: (firstPolygon[0].z + secondPolygon[0].z) / 2 },
+                "Closed wall components overlap without forming a shared planar room boundary.",
                 {
-                    roomIds: [first.id, second.id],
-                    wallIds: [...first.boundaryLoops, ...second.boundaryLoops].flatMap(loop => loop.wallIds)
+                    x: (first.polygon[0].x + second.polygon[0].x) / 2,
+                    z: (first.polygon[0].z + second.polygon[0].z) / 2
+                },
+                {
+                    wallIds: [
+                        ...first.walls.map(wall => wall.id),
+                        ...second.walls.map(wall => wall.id)
+                    ]
                 }));
         }
     }

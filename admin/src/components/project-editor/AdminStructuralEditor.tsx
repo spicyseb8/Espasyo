@@ -39,6 +39,7 @@ import {
     removeLocalManagedProjectDraft
 } from "@/services/assets/localManagedProjectDraft";
 import { createManagedEditorExitFingerprint } from "./managedEditorExitGuard";
+import { prepareLayoutConfirmation } from "./layoutConfirmation";
 import { useAuth } from "@/context/AuthContext";
 import { getDoorAssets, getWindowAssets } from "@/services/assets/FirebaseDoorWindowLibrary";
 import AdminBuildPanel from "./AdminBuildPanel";
@@ -62,8 +63,10 @@ import {
     createManagedStructureFromExteriorOutline,
     findNearestWallEndpoint,
     findOrCreateCorner,
+    getHostedWallElementError,
     hasPartialPolygonOverlap,
     getRoomPreviewGeometry,
+    reconcileFloorFinishAssignments,
     removeStructureWalls,
     resolveWallDrawingPoint,
     snapToCorner,
@@ -423,6 +426,7 @@ export default function AdminStructuralEditor() {
     const [newFloorMode, setNewFloorMode] = useState<"blank" | "outline">("blank");
     const [isCreatingFloor, setIsCreatingFloor] = useState(false);
     const [deadlineOpen, setDeadlineOpen] = useState(false);
+    const [isLayoutConfirmationOpen, setIsLayoutConfirmationOpen] = useState(false);
     const [exitGuardOpen, setExitGuardOpen] = useState(false);
     const [exitGuardSaving, setExitGuardSaving] = useState(false);
     const [exitGuardError, setExitGuardError] = useState("");
@@ -1190,8 +1194,16 @@ export default function AdminStructuralEditor() {
             )
             : null;
 
-    const commit = (next: ManagedStructure) => {
-        if (isReadOnly || !structure || !activeFloorId) return;
+    const commit = (next: ManagedStructure): boolean => {
+        if (isReadOnly || !structure || !activeFloorId) return false;
+        if (next.walls !== structure.walls || next.corners !== structure.corners) {
+            const hostedElementError = getHostedWallElementError(next);
+            if (hostedElementError) {
+                setStatus(`Wall edit rejected because ${hostedElementError}`);
+                return false;
+            }
+            next = reconcileFloorFinishAssignments(structure, next);
+        }
         setHistoryByFloor(current => ({
             ...current,
             [activeFloorId]: [
@@ -1201,6 +1213,7 @@ export default function AdminStructuralEditor() {
         }));
         setFutureByFloor(current => ({ ...current, [activeFloorId]: [] }));
         setActiveFloorStructure(next);
+        return true;
     };
 
     const commitFloors = (nextFloors: ManagedEditorFloor[], touchedFloorIds: string[]) => {
@@ -1704,11 +1717,11 @@ export default function AdminStructuralEditor() {
             return;
         }
         if (pendingWallStart.id === found.corner.id) return;
-        commit(addWallSegmentToStructure(
+        if (!commit(addWallSegmentToStructure(
             { ...structure, corners: found.corners },
             pendingWallStart,
             found.corner
-        ));
+        ))) return;
         setPreviewWallEnd(null);
         if (found.corner.id === wallChainStart?.id) {
             setPendingWallStart(null);
@@ -1775,7 +1788,7 @@ export default function AdminStructuralEditor() {
                 roomCorners[(index + 1) % roomCorners.length]
             );
         }
-        commit(roomStructure);
+        if (!commit(roomStructure)) return;
         setPendingRoomStart(null);
         setPreviewRoomEnd(null);
         setWallGuides(null);
@@ -2475,8 +2488,7 @@ export default function AdminStructuralEditor() {
                 return false;
             }
         }
-        commit(next);
-        return true;
+        return commit(next);
         setSelectedRegionId(null);
         setSelectedStructureElement(null);
         setPendingWallStart(null);
@@ -2757,10 +2769,45 @@ export default function AdminStructuralEditor() {
         setStatus(`Placement active for ${asset.name}. Move over a wall and click to place it.`);
     };
 
+    const reportBlockedLayoutConfirmation = (
+        issues: StructuralValidationIssue[]
+    ) => {
+        const firstError = issues.find(issue => issue.severity === "error");
+        if (!firstError) return;
+        const issueFloor = floorPlans.find(floor => floor.floorId === firstError.floorId);
+        if (
+            issueFloor &&
+            !issueFloor.structure.layoutConfirmed &&
+            issueFloor.floorId !== activeFloorId
+        ) {
+            switchFloor(issueFloor.floorId);
+        }
+        setFocusedValidationIssueId(firstError.id);
+        setIsLayoutConfirmationOpen(false);
+        setStatus(
+            `Layout confirmation is blocked by ${issueFloor?.name ?? "another floor"}: ${firstError.message}`
+        );
+    };
+
     const confirmLayout = () => {
-        if (!structure || structure.layoutConfirmed) return;
-        if (!window.confirm("Once confirmed, the wall and room layout can no longer be edited. Continue?")) return;
-        commit({ ...structure, layoutConfirmed: true });
+        if (!structure || structure.layoutConfirmed || isReadOnly) return;
+        const preparation = prepareLayoutConfirmation(structure, floorPlans);
+        if (!preparation.confirmedStructure) {
+            reportBlockedLayoutConfirmation(preparation.validation.issues);
+            return;
+        }
+        setIsLayoutConfirmationOpen(true);
+    };
+
+    const completeLayoutConfirmation = () => {
+        if (!structure || structure.layoutConfirmed || isReadOnly) return;
+        const preparation = prepareLayoutConfirmation(structure, floorPlans);
+        if (!preparation.confirmedStructure) {
+            reportBlockedLayoutConfirmation(preparation.validation.issues);
+            return;
+        }
+        commit(preparation.confirmedStructure);
+        setIsLayoutConfirmationOpen(false);
         setPendingWallStart(null);
         setWallChainStart(null);
         setPreviewWallEnd(null);
@@ -2768,7 +2815,7 @@ export default function AdminStructuralEditor() {
         setPendingRoomStart(null);
         setPreviewRoomEnd(null);
         setTool("select");
-        setStatus("Layout confirmed. Build placement is now available.");
+        setStatus("Layout confirmed. The 3D structural editor is now available.");
     };
 
     const updateWallHeight = (height: number) => {
@@ -3052,7 +3099,7 @@ export default function AdminStructuralEditor() {
     }
 
     return (
-        <div className="admin-editor">
+        <div className={`admin-editor${structure && !structure.layoutConfirmed ? " is-floorplan-2d" : ""}`}>
             <header className="admin-editor-header">
                 <div className="admin-editor-header-left">
                     <button
@@ -3301,6 +3348,70 @@ export default function AdminStructuralEditor() {
                     </section>
                 </div>
             )}
+            {isLayoutConfirmationOpen && (
+                <div
+                    className="admin-editor-dialog-backdrop"
+                    onMouseDown={event => {
+                        if (event.target === event.currentTarget) setIsLayoutConfirmationOpen(false);
+                    }}
+                    onKeyDown={event => {
+                        if (event.key === "Escape") setIsLayoutConfirmationOpen(false);
+                    }}
+                >
+                    <section
+                        className="admin-editor-layout-confirmation-dialog"
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="admin-editor-layout-confirmation-title"
+                        aria-describedby="admin-editor-layout-confirmation-description"
+                    >
+                        <h2 id="admin-editor-layout-confirmation-title">Review layout warnings</h2>
+                        <p id="admin-editor-layout-confirmation-description">
+                            No blocking structural errors were found. Confirming locks 2D wall and room
+                            editing for this floor and opens the existing 3D editor.
+                        </p>
+                        <div className="admin-editor-layout-confirmation-summary">
+                            <strong>{structuralValidation.warningCount} warning{structuralValidation.warningCount === 1 ? "" : "s"}</strong>
+                            <span>Warnings do not block confirmation.</span>
+                        </div>
+                        {structuralValidation.warningCount > 0 ? (
+                            <ul className="admin-editor-layout-confirmation-warnings">
+                                {structuralValidation.issues
+                                    .filter(issue => issue.severity === "warning")
+                                    .map(issue => (
+                                        <li key={issue.id}>
+                                            <strong>
+                                                {floorPlans.find(floor => floor.floorId === issue.floorId)?.name ?? "Floor"}:
+                                            </strong>{" "}
+                                            {issue.message}
+                                        </li>
+                                    ))}
+                            </ul>
+                        ) : (
+                            <p className="admin-editor-layout-confirmation-no-warnings">
+                                There are no warnings to review.
+                            </p>
+                        )}
+                        <div className="admin-editor-layout-confirmation-actions">
+                            <button
+                                type="button"
+                                className="admin-editor-dialog-cancel"
+                                onClick={() => setIsLayoutConfirmationOpen(false)}
+                            >
+                                Return to editor
+                            </button>
+                            <button
+                                type="button"
+                                className="admin-editor-dialog-create"
+                                onClick={completeLayoutConfirmation}
+                                disabled={isReadOnly}
+                            >
+                                Confirm and open 3D editor
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            )}
             <main className="admin-editor-main" aria-label="Structural editing scene">
                 {structure && (
                     structure.layoutConfirmed ? (
@@ -3417,6 +3528,7 @@ export default function AdminStructuralEditor() {
                             regions={geometry.regions}
                             tool={tool}
                             selectedWallId={selectedWallId}
+                            selectedRegionId={selectedRegionId}
                             readOnly={isReadOnly}
                             blueprintUrl={blueprintUrl}
                             blueprintLocked={blueprintLocked}
@@ -3473,6 +3585,10 @@ export default function AdminStructuralEditor() {
                                 setSelectedStructureElement(null);
                                 setSelectedWallId(wallId);
                                 setSelectedRegionId(null);
+                            }}
+                            onSelectRegion={regionId => {
+                                setSelectedStructureElement(null);
+                                setSelectedRegionId(regionId);
                             }}
                             onCommit={commitFloorPlanEdit}
                             onDeleteWalls={removeWalls}

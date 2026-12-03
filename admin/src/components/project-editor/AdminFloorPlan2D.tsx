@@ -1,21 +1,56 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent, WheelEvent } from "react";
+import {
+    ChevronDown,
+    Footprints,
+    Maximize2,
+    MousePointer2,
+    PenLine,
+    Scissors,
+    Square,
+    ZoomIn,
+    ZoomOut
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { Vector3 } from "three";
 import type { Region } from "@/components/project-loader/engine/regions/Polygon";
 import { pointInPolygon } from "@/components/project-loader/engine/regions/Polygon";
+import { solveRegions } from "@/components/project-loader/engine/regions/RegionSolver";
+import type { Material } from "@/components/project-loader/engine/materials/MaterialTypes";
+import DimensionLine from "./DimensionLine";
+import {
+    drawPreview,
+    placeDimensionLabels,
+    roomDims,
+    wallDims,
+    wallDragDims,
+    wallHover
+} from "./dimensionGeometry";
+import type { Dimension } from "./dimensionGeometry";
+import {
+    DEFAULT_FLOOR_MATERIAL_ID,
+    getCachedFloorMaterials,
+    getDefaultFloorMaterial,
+    getFloorMaterials,
+    LOCAL_DEFAULT_FLOOR_TEXTURE
+} from "@/services/assets/floorsload";
 import type { AdminStructuralTool } from "./Admintooldock";
 import {
-    addWallSegmentToStructure,
+    addWallLoopToStructure,
+    addWallSegmentBetweenPoints,
     closestPointOnWall,
-    findNearestWallEndpoint,
-    findOrCreateCorner,
+    getUniqueCornersById,
     getHostedWallElementError,
+    getWallMovementAxis,
     hasPartialPolygonOverlap,
-    resolveWallDrawingPoint,
+    constrainWallMovementDelta,
+    snapAxisAlignedWallDelta,
+    snapPointToStructure,
     snap90Degrees,
-    snapToGrid
+    moveStructureWallAnchored,
+    splitStructureWallAtPoint
 } from "./structureGeometry";
-import { moveStructureCorner, moveStructureWall, moveStructureWalls } from "./structureGeometry";
+import { moveStructureCorner, moveStructureWalls } from "./structureGeometry";
 import { createStaircaseFootprintPreview } from "./staircaseActions";
 import {
     getStaircaseFootprint,
@@ -29,8 +64,11 @@ import type {
 } from "./structureTypes";
 import type { StaircaseCandidate } from "./staircaseActions";
 import type { Point3 } from "./structureGeometry";
+import type { WallMovementAxis } from "./structureGeometry";
 import {
     getWallMovementError,
+    getDraftGridBounds,
+    screenToleranceInWorld,
     screenToWorld,
     zoomViewportAtPoint
 } from "./floorPlanViewport";
@@ -46,6 +84,7 @@ interface AdminFloorPlan2DProps {
     regions: Region[];
     tool: AdminStructuralTool;
     selectedWallId: string | null;
+    selectedRegionId: string | null;
     readOnly: boolean;
     blueprintUrl: string | null;
     blueprintLocked: boolean;
@@ -83,6 +122,7 @@ interface AdminFloorPlan2DProps {
     ) => { severity: "valid" | "warning" | "error"; message: string };
     onToolChange: (tool: AdminStructuralTool) => void;
     onSelectWall: (wallId: string | null) => void;
+    onSelectRegion: (regionId: string) => void;
     onCommit: (next: ManagedStructure, previous: ManagedStructure) => boolean;
     onDeleteWalls: (wallIds: string[]) => void;
     onPlaceStaircase: (
@@ -121,6 +161,7 @@ interface DragState {
     wallId?: string;
     wallIds?: string[];
     cornerId?: string;
+    movementAxis?: WallMovementAxis;
     blueprintPosition?: { x: number; z: number };
     moved: boolean;
 }
@@ -131,12 +172,30 @@ export interface StaircasePreviewFeedback {
 }
 
 const INITIAL_VIEWPORT: FloorPlanViewport = { x: 0, z: 0, scale: 64 };
-const TOOLS: Array<{ id: AdminStructuralTool; label: string }> = [
-    { id: "select", label: "Select" },
-    { id: "wall", label: "Wall" },
-    { id: "room", label: "Room" },
-    { id: "staircase", label: "Stairs" }
-];
+const TOOLS = [
+    { id: "select", label: "Select", shortcut: "V", icon: MousePointer2 },
+    { id: "wall", label: "Wall", shortcut: "W", icon: PenLine },
+    { id: "split", label: "Split", shortcut: "X", icon: Scissors },
+    { id: "room", label: "Room", shortcut: "R", icon: Square },
+    { id: "staircase", label: "Stairs", shortcut: "S", icon: Footprints }
+] satisfies ReadonlyArray<{
+    id: AdminStructuralTool;
+    label: string;
+    shortcut: string;
+    icon: LucideIcon;
+}>;
+
+const FALLBACK_DEFAULT_FLOOR: Material = {
+    id: DEFAULT_FLOOR_MATERIAL_ID,
+    name: "Terrazo Tiles",
+    category: "flooring",
+    pricePerSquareMeter: 0,
+    texture: LOCAL_DEFAULT_FLOOR_TEXTURE,
+    thumbnail: LOCAL_DEFAULT_FLOOR_TEXTURE,
+    color: "#ffffff",
+    roughness: 0.8,
+    metalness: 0
+};
 
 function samePolygon(a: Point3[], b: Array<{ x: number; y: number; z: number }>): boolean {
     return a.length === b.length && a.every(point =>
@@ -144,8 +203,93 @@ function samePolygon(a: Point3[], b: Array<{ x: number; y: number; z: number }>)
     );
 }
 
-function screenScaleForWorld(scale: number, pixels: number): number {
-    return pixels / scale;
+function getRegionBoundaryPath(region: Region): string {
+    const loops = region.boundaryLoops.length > 0
+        ? region.boundaryLoops
+        : [{ corners: region.corners, wallIds: [] }];
+    return loops
+        .filter(loop => loop.corners.length >= 3)
+        .map(loop => [
+            `M ${loop.corners[0].x} ${loop.corners[0].z}`,
+            ...loop.corners.slice(1).map(point => `L ${point.x} ${point.z}`),
+            "Z"
+        ].join(" "))
+        .join(" ");
+}
+
+function distanceToSegment2D(
+    point: { x: number; z: number },
+    start: { x: number; z: number },
+    end: { x: number; z: number }
+): number {
+    const dx = end.x - start.x;
+    const dz = end.z - start.z;
+    const lengthSquared = dx * dx + dz * dz;
+    if (lengthSquared === 0) return Math.hypot(point.x - start.x, point.z - start.z);
+    const t = Math.max(0, Math.min(1,
+        ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared
+    ));
+    return Math.hypot(point.x - start.x - t * dx, point.z - start.z - t * dz);
+}
+
+function getRegionLabelPoint(region: Region): { x: number; z: number; clearance: number } | null {
+    const loops = region.boundaryLoops.length > 0
+        ? region.boundaryLoops
+        : [{ corners: region.corners, wallIds: [] }];
+    const outer = loops[0].corners;
+    if (outer.length < 3) return null;
+
+    const minX = Math.min(...outer.map(point => point.x));
+    const maxX = Math.max(...outer.map(point => point.x));
+    const minZ = Math.min(...outer.map(point => point.z));
+    const maxZ = Math.max(...outer.map(point => point.z));
+    const resolution = 20;
+    let best: { x: number; z: number; clearance: number } | null = null;
+
+    for (let xIndex = 0; xIndex <= resolution; xIndex += 1) {
+        for (let zIndex = 0; zIndex <= resolution; zIndex += 1) {
+            const point = {
+                x: minX + ((maxX - minX) * xIndex) / resolution,
+                z: minZ + ((maxZ - minZ) * zIndex) / resolution
+            };
+            const vector = new Vector3(point.x, 0, point.z);
+            if (
+                !pointInPolygon(vector, outer) ||
+                loops.slice(1).some(loop => pointInPolygon(vector, loop.corners))
+            ) {
+                continue;
+            }
+
+            const clearance = Math.min(...loops.flatMap(loop =>
+                loop.corners.map((start, index) =>
+                    distanceToSegment2D(
+                        point,
+                        start,
+                        loop.corners[(index + 1) % loop.corners.length]
+                    )
+                )
+            ));
+            if (!best || clearance > best.clearance) {
+                best = { ...point, clearance };
+            }
+        }
+    }
+
+    return best;
+}
+
+function getFloorTextureUrl(material: Material): string | null {
+    const descriptor = `${material.id} ${material.name} ${material.texture ?? ""}`;
+    if (/\b(wood|wooden|oak|walnut|maple|bamboo|timber)\b/i.test(descriptor)) {
+        return "/floor/wood-color.png";
+    }
+    return material.texture?.trim() || null;
+}
+
+function encodeSvgId(value: string): string {
+    return Array.from(value)
+        .map(character => character.codePointAt(0)!.toString(16))
+        .join("-");
 }
 
 function getStairFootprintParts(stair: StructureStaircase) {
@@ -178,6 +322,7 @@ export default function AdminFloorPlan2D({
     regions,
     tool,
     selectedWallId,
+    selectedRegionId,
     readOnly,
     blueprintUrl,
     blueprintLocked,
@@ -203,6 +348,7 @@ export default function AdminFloorPlan2D({
     onValidateStaircasePreview,
     onToolChange,
     onSelectWall,
+    onSelectRegion,
     onCommit,
     onDeleteWalls,
     onPlaceStaircase,
@@ -225,6 +371,7 @@ export default function AdminFloorPlan2D({
     onCalibrationMove,
     onCalibrationCancel
 }: AdminFloorPlan2DProps) {
+    const floorPatternPrefix = `floor-${useId().replace(/:/g, "")}`;
     const initialFocusedIssue = focusedIssueId
         ? validation.issues.find(issue =>
             issue.id === focusedIssueId && issue.floorId === activeFloorId
@@ -236,6 +383,19 @@ export default function AdminFloorPlan2D({
     const didInitialFit = useRef(Boolean(initialFocusedIssue));
     const dragRef = useRef<DragState | null>(null);
     const previousTool = useRef(tool);
+    const [floorMaterials, setFloorMaterials] = useState<Material[]>(() => getCachedFloorMaterials());
+    const [defaultFloorMaterial, setDefaultFloorMaterial] = useState<Material | null>(
+        () => getCachedFloorMaterials().find(material => material.id === DEFAULT_FLOOR_MATERIAL_ID) ??
+            FALLBACK_DEFAULT_FLOOR
+    );
+    const [floorMaterialError, setFloorMaterialError] = useState<string | null>(null);
+    const [validationExpanded, setValidationExpanded] = useState(false);
+    const [snapGuides, setSnapGuides] = useState<{
+        alignedX: number | null;
+        alignedZ: number | null;
+        wallId: string | null;
+        cornerId: string | null;
+    } | null>(null);
     const [viewport, setViewport] = useState<FloorPlanViewport>(() => initialFocusedIssue
         ? {
             ...INITIAL_VIEWPORT,
@@ -283,16 +443,220 @@ export default function AdminFloorPlan2D({
         return () => observer.disconnect();
     }, []);
 
+    useEffect(() => {
+        let cancelled = false;
+        let defaultMaterialLoaded = false;
+        let catalogLoaded = false;
+        let resolvedDefaultMaterial: Material | null = null;
+
+        const loadFloorMaterials = async () => {
+            try {
+                const material = await getDefaultFloorMaterial();
+                if (!cancelled && material) {
+                    defaultMaterialLoaded = true;
+                    resolvedDefaultMaterial = material;
+                    setDefaultFloorMaterial(material);
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setFloorMaterialError(error instanceof Error
+                        ? error.message
+                        : "The default floor material could not be loaded.");
+                }
+            }
+
+            try {
+                const materials = await getFloorMaterials();
+                if (cancelled) return;
+                catalogLoaded = true;
+                setFloorMaterials(resolvedDefaultMaterial
+                    ? [
+                        resolvedDefaultMaterial,
+                        ...materials.filter(item => item.id !== resolvedDefaultMaterial?.id)
+                    ]
+                    : materials);
+                if (!defaultMaterialLoaded) {
+                    const catalogDefault = materials.find(
+                        material => material.id === DEFAULT_FLOOR_MATERIAL_ID
+                    );
+                    if (catalogDefault) setDefaultFloorMaterial(catalogDefault);
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setFloorMaterialError(error instanceof Error
+                        ? error.message
+                        : "The floor material catalog could not be loaded.");
+                }
+            }
+
+            if (!cancelled && defaultMaterialLoaded && catalogLoaded) {
+                setFloorMaterialError(null);
+            }
+        };
+
+        void loadFloorMaterials();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     const selectedWall = structure.walls.find(wall => wall.id === selectedWallId) ?? null;
     const selectedStair = structure.stairs.find(stair => stair.id === selectedStairId) ?? null;
     const selectedLanding = structure.stairLandings.find(landing => landing.id === selectedLandingId) ?? null;
-    const selectedWallIds = selectedWallId
+    const floorMaterialById = useMemo(
+        () => new Map(floorMaterials.map(material => [material.id, material])),
+        [floorMaterials]
+    );
+    const displayRegions = useMemo(() => {
+        if (!previewStructure) return regions;
+        const corners = previewStructure.corners.map(corner => ({
+            id: corner.id,
+            position: new Vector3(
+                corner.position.x,
+                corner.position.y,
+                corner.position.z
+            )
+        }));
+        const walls = previewStructure.walls.map(wall => ({
+            id: wall.id,
+            start: {
+                id: wall.start.id,
+                position: new Vector3(
+                    wall.start.position.x,
+                    wall.start.position.y,
+                    wall.start.position.z
+                )
+            },
+            end: {
+                id: wall.end.id,
+                position: new Vector3(
+                    wall.end.position.x,
+                    wall.end.position.y,
+                    wall.end.position.z
+                )
+            }
+        }));
+        const getBoundaryKey = (region: Region) => [...new Set(
+            region.boundaryLoops.flatMap(loop => loop.wallIds)
+        )].sort().join("|");
+        const originalRegions = new Map(
+            regions.map(region => [getBoundaryKey(region), region])
+        );
+        const retainedIds = new Set<string>();
+        return solveRegions(corners, walls)
+            .filter(region =>
+                region.corners.length >= 3 && Math.abs(region.area || 0) > 0.01
+            )
+            .map(region => {
+                const original = originalRegions.get(getBoundaryKey(region));
+                if (!original || retainedIds.has(original.id)) return region;
+                retainedIds.add(original.id);
+                return { ...region, id: original.id };
+            });
+    }, [previewStructure, regions]);
+    const floorSurfaceAppearances = useMemo(() => displayRegions.map(region => {
+        const assignedMaterialId = structure.floorFinishes?.[region.id];
+        const assignedMaterial = assignedMaterialId
+            ? floorMaterialById.get(assignedMaterialId) ?? null
+            : null;
+        const material = assignedMaterial ??
+            (assignedMaterialId
+                ? null
+                : defaultFloorMaterial ?? floorMaterialById.get(DEFAULT_FLOOR_MATERIAL_ID) ??
+                    FALLBACK_DEFAULT_FLOOR);
+        const textureUrl = material ? getFloorTextureUrl(material) : null;
+        const validDimension = (value: number | undefined, fallback: number) =>
+            typeof value === "number" && Number.isFinite(value) && value > 0
+                ? value
+                : fallback;
+
+        return {
+            region,
+            materialName: material?.name ?? "Unavailable floor finish",
+            patternId: `${floorPatternPrefix}-${encodeSvgId(region.id)}`,
+            textureUrl,
+            fill: material?.color ?? (assignedMaterialId ? "#d7dce2" : "#dbeafe"),
+            patternWidth: validDimension(material?.width, 1),
+            patternHeight: validDimension(material?.length, 1),
+            isAssigned: Boolean(assignedMaterialId),
+            labelPoint: getRegionLabelPoint(region)
+        };
+    }), [
+        defaultFloorMaterial,
+        floorMaterialById,
+        floorPatternPrefix,
+        displayRegions,
+        structure.floorFinishes
+    ]);
+    const selectedWallIds = useMemo(() => selectedWallId
         ? wallSelection.primary === selectedWallId
             ? wallSelection.ids
             : [selectedWallId]
         : wallSelection.primary === null
             ? wallSelection.ids
-            : [];
+            : [], [selectedWallId, wallSelection]);
+    const wallHoverPreview = useMemo(() => {
+        if (!previewPoint || (tool !== "wall" && tool !== "split")) return null;
+        return wallHover(
+            structure.walls,
+            { x: previewPoint.x, z: previewPoint.z },
+            screenToleranceInWorld(10, viewport.scale)
+        );
+    }, [previewPoint, structure.walls, tool, viewport.scale]);
+    const selectedDimensions = useMemo<Dimension[]>(() => {
+        const walls = previewStructure?.walls ?? structure.walls;
+        const thickness = structure.wallThickness;
+        const dimensions = previewStructure && selectedWallIds.length === 1
+            ? wallDragDims(
+                structure.walls,
+                walls,
+                selectedWallIds[0],
+                thickness
+            )
+            : selectedWallIds.flatMap(wallId => {
+                const wall = walls.find(item => item.id === wallId);
+                return wall ? wallDims(wall, thickness) : [];
+            });
+        const selectedRegion = !previewStructure
+            ? displayRegions.find(region => region.id === selectedRegionId)
+            : undefined;
+        if (selectedRegion) {
+            dimensions.push(...roomDims(
+                selectedRegion,
+                displayRegions,
+                walls,
+                structure.wallThickness
+            ));
+        }
+        return dimensions;
+    }, [
+        previewStructure,
+        displayRegions,
+        selectedRegionId,
+        selectedWallIds,
+        structure.wallThickness,
+        structure.walls
+    ]);
+    const liveDimensions = useMemo(
+        () => {
+            if (tool === "wall") {
+                if (wallHoverPreview) return wallHoverPreview.dimensions;
+                return pendingWallStart && previewPoint
+                    ? drawPreview(pendingWallStart, previewPoint)
+                    : [];
+            }
+            if (tool === "split") return wallHoverPreview?.dimensions ?? [];
+            return [];
+        },
+        [pendingWallStart, previewPoint, tool, wallHoverPreview]
+    );
+    const activeDimensions = tool === "wall" || tool === "split"
+        ? liveDimensions
+        : selectedDimensions;
+    const placedDimensions = useMemo(
+        () => placeDimensionLabels(activeDimensions, viewport, size.width, size.height),
+        [activeDimensions, size.height, size.width, viewport]
+    );
     const selectedWallKey = selectedWall
         ? JSON.stringify([
             selectedWall.id,
@@ -424,6 +788,7 @@ export default function AdminFloorPlan2D({
         setPendingRoomStart(null);
         setPendingStairStart(null);
         setPreviewPoint(null);
+        setSnapGuides(null);
     }, [tool]);
 
     const regionAt = useCallback((point: { x: number; z: number }) => regions.find(region =>
@@ -505,38 +870,55 @@ export default function AdminFloorPlan2D({
         staircasePlacementRotationY
     ]);
 
-    const getSnappedPoint = (rawPoint: { x: number; z: number }, forWall: boolean): Point3 => {
-        const point: Point3 = { x: rawPoint.x, y: 0, z: rawPoint.z };
-        const endpoint = findNearestWallEndpoint(
-            point,
-            structure.corners,
-            structure.walls,
-            Math.max(0.08, 12 / viewport.scale)
+    const getSnappedPoint = (
+        rawPoint: { x: number; z: number },
+        includeWallProjection: boolean,
+        alignmentStart: Point3 | null = null
+    ) => {
+        const tolerance = screenToleranceInWorld(10, viewport.scale);
+        const result = snapPointToStructure(
+            { x: rawPoint.x, y: 0, z: rawPoint.z },
+            structure,
+            tolerance,
+            includeWallProjection
         );
-        if (endpoint) return { ...endpoint.position };
+        let point = result.point;
+        let alignedX = result.alignedX;
+        let alignedZ = result.alignedZ;
 
-        if (forWall) {
-            let nearestWall: ManagedStructure["walls"][number] | null = null;
-            let nearestDistance = Math.max(0.08, 10 / viewport.scale);
-            for (const wall of structure.walls) {
-                const projected = closestPointOnWall(point, wall);
-                const distance = Math.hypot(point.x - projected.x, point.z - projected.z);
-                if (distance < nearestDistance) {
-                    nearestWall = wall;
-                    nearestDistance = distance;
-                }
-            }
-            if (nearestWall) return resolveWallDrawingPoint(point, structure, null, nearestWall.id);
+        if (alignmentStart && !result.cornerId && !result.wallId) {
+            const orthogonal = snap90Degrees(alignmentStart, point, tolerance);
+            if (Math.abs(orthogonal.x - point.x) > 0.001) alignedX = alignmentStart.x;
+            if (Math.abs(orthogonal.z - point.z) > 0.001) alignedZ = alignmentStart.z;
+            point = orthogonal;
         }
 
-        const snapped = structure.snapEnabled ? snapToGrid(point, structure.gridSize) : point;
         return {
-            ...resolveWallDrawingPoint(snapped, structure),
-            y: 0
+            ...result,
+            point,
+            alignedX,
+            alignedZ
         };
     };
 
+    const cancelActiveDrag = () => {
+        const drag = dragRef.current;
+        if (!drag) return false;
+        dragRef.current = null;
+        if (drag.kind === "blueprint" && drag.blueprintPosition) {
+            onBlueprintPositionChange(drag.blueprintPosition);
+        }
+        setPreviewStructure(null);
+        if (drag.moved) {
+            suppressClick.current = true;
+            setTimeout(() => { suppressClick.current = false; }, 0);
+        }
+        onStatus("Drag cancelled.");
+        return true;
+    };
+
     const cancelDrawing = () => {
+        if (cancelActiveDrag()) return;
         if (calibrationStep !== "idle") {
             onCalibrationCancel();
             return;
@@ -546,6 +928,7 @@ export default function AdminFloorPlan2D({
         setPendingRoomStart(null);
         setPendingStairStart(null);
         setPreviewPoint(null);
+        setSnapGuides(null);
         onToolChange("select");
         onStatus("Drawing cancelled.");
     };
@@ -555,8 +938,10 @@ export default function AdminFloorPlan2D({
         const maxX = Math.max(start.x, end.x);
         const minZ = Math.min(start.z, end.z);
         const maxZ = Math.max(start.z, end.z);
-        if (maxX - minX < structure.gridSize || maxZ - minZ < structure.gridSize) {
-            onStatus("Choose opposite room corners at least one grid step apart.");
+        const roomWidth = maxX - minX;
+        const roomLength = maxZ - minZ;
+        if (roomWidth <= 0.001 || roomLength <= 0.001 || roomWidth * roomLength <= 0.01) {
+            onStatus("Room boundaries must enclose more than 0.01 m².");
             return;
         }
         const polygon: Point3[] = [
@@ -573,22 +958,7 @@ export default function AdminFloorPlan2D({
             return;
         }
 
-        let next = structure;
-        const corners = polygon.map(point => {
-            const found = findOrCreateCorner(point, [
-                ...next.corners,
-                ...next.walls.flatMap(wall => [wall.start, wall.end])
-            ]);
-            next = { ...next, corners: found.corners };
-            return found.corner;
-        });
-        for (let index = 0; index < corners.length; index += 1) {
-            next = addWallSegmentToStructure(
-                next,
-                corners[index],
-                corners[(index + 1) % corners.length]
-            );
-        }
+        const next = addWallLoopToStructure(structure, polygon);
         if (next !== structure && onCommit(next, structure)) {
             onStatus("Room created.");
         }
@@ -600,20 +970,44 @@ export default function AdminFloorPlan2D({
             onCalibrationPoint({ x: point.x, y: point.z });
             return;
         }
+        if (tool === "split") {
+            const preview = wallHoverPreview ?? wallHover(
+                structure.walls,
+                { x: point.x, z: point.z },
+                screenToleranceInWorld(10, viewport.scale)
+            );
+            if (!preview) {
+                onStatus("Hover near the middle of a wall to split it.");
+                return;
+            }
+            const result = splitStructureWallAtPoint(
+                structure,
+                preview.wallId,
+                { x: preview.point.x, y: 0, z: preview.point.z }
+            );
+            if (!result) {
+                onStatus("Move the split point farther from the wall endpoints.");
+                return;
+            }
+            const hostedElementError = getHostedWallElementError(result.structure);
+            if (hostedElementError) {
+                onStatus(`Cannot split this wall because ${hostedElementError}`);
+                return;
+            }
+            if (onCommit(result.structure, structure)) {
+                updateWallSelection([result.firstWallId], result.firstWallId);
+                onStatus("Wall split.");
+            }
+            return;
+        }
         if (tool === "wall") {
-            let snapped = getSnappedPoint(point, true);
+            const snap = getSnappedPoint(point, true, pendingWallStart);
+            const snapped = snap.point;
             if (pendingWallStart) {
-                snapped = snap90Degrees(pendingWallStart, snapped);
                 if (Math.hypot(
                     snapped.x - pendingWallStart.x,
                     snapped.z - pendingWallStart.z
                 ) <= 0.001) return;
-                const corners = [
-                    ...structure.corners,
-                    ...structure.walls.flatMap(wall => [wall.start, wall.end])
-                ];
-                const start = findOrCreateCorner(pendingWallStart, corners);
-                const end = findOrCreateCorner(snapped, start.corners);
                 const duplicate = structure.walls.some(wall =>
                     (
                         Math.hypot(wall.start.position.x - pendingWallStart.x, wall.start.position.z - pendingWallStart.z) <= 0.001 &&
@@ -628,10 +1022,10 @@ export default function AdminFloorPlan2D({
                     setPendingWallStart(snapped);
                     return;
                 }
-                const next = addWallSegmentToStructure(
-                    { ...structure, corners: end.corners },
-                    start.corner,
-                    end.corner
+                const next = addWallSegmentBetweenPoints(
+                    structure,
+                    pendingWallStart,
+                    snapped
                 );
                 if (next === structure) {
                     onStatus("This wall segment is too short to create.");
@@ -656,7 +1050,7 @@ export default function AdminFloorPlan2D({
             return;
         }
         if (tool === "room") {
-            const snapped = getSnappedPoint(point, false);
+            const snapped = getSnappedPoint(point, true).point;
             if (!pendingRoomStart) {
                 setPendingRoomStart(snapped);
                 return;
@@ -667,7 +1061,7 @@ export default function AdminFloorPlan2D({
             return;
         }
         if (tool === "staircase") {
-            const snapped = getSnappedPoint(point, false);
+            const snapped = getSnappedPoint(point, false).point;
             const region = regionAt(snapped);
             if (!region) {
                 onStatus("Choose a point inside an enclosed room for the staircase.");
@@ -758,6 +1152,8 @@ export default function AdminFloorPlan2D({
 
         const wallId = target.closest("[data-wall-id]")?.getAttribute("data-wall-id");
         if (!wallId) return false;
+        const draggedWall = structure.walls.find(wall => wall.id === wallId);
+        if (!draggedWall) return false;
         const selected = event.shiftKey
             ? selectedWallIds.includes(wallId)
                 ? selectedWallIds.filter(id => id !== wallId)
@@ -800,6 +1196,7 @@ export default function AdminFloorPlan2D({
                 source: structure,
                 kind: "wall",
                 wallId,
+                movementAxis: getWallMovementAxis(draggedWall),
                 moved: false
             };
         }
@@ -850,12 +1247,20 @@ export default function AdminFloorPlan2D({
     const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
         const rawPoint = screenToSvgWorld(event.clientX, event.clientY);
         if (!rawPoint) return;
-        let point = calibrationStep === "idle"
-            ? getSnappedPoint(rawPoint, tool === "wall")
-            : { ...rawPoint, y: 0 };
-        if (tool === "wall" && pendingWallStart && calibrationStep === "idle") {
-            point = snap90Degrees(pendingWallStart, point);
-        }
+        const draftSnap = calibrationStep === "idle" && tool !== "select"
+            ? getSnappedPoint(
+                rawPoint,
+                tool === "wall" || tool === "room" || tool === "split",
+                tool === "wall" ? pendingWallStart : null
+            )
+            : null;
+        const point = draftSnap?.point ?? { ...rawPoint, y: 0 };
+        setSnapGuides(draftSnap ? {
+            alignedX: draftSnap.alignedX,
+            alignedZ: draftSnap.alignedZ,
+            wallId: draftSnap.wallId,
+            cornerId: draftSnap.cornerId
+        } : null);
         setCursorWorld(point);
         setPreviewPoint(point);
         if (calibrationStep === "second-point") {
@@ -886,11 +1291,25 @@ export default function AdminFloorPlan2D({
             drag.moved = true;
             return;
         }
-        const delta = {
+        let delta = {
             x: point.x - drag.startPoint.x,
             z: point.z - drag.startPoint.z
         };
-        if (Math.hypot(delta.x, delta.z) <= 0.001) return;
+        if (drag.kind === "wall" && drag.movementAxis) {
+            delta = constrainWallMovementDelta(delta, drag.movementAxis);
+            delta = snapAxisAlignedWallDelta(
+                drag.source,
+                drag.wallId ?? "",
+                delta,
+                drag.movementAxis,
+                screenToleranceInWorld(10, viewport.scale)
+            );
+        }
+        if (Math.hypot(delta.x, delta.z) <= 0.001) {
+            drag.moved = false;
+            setPreviewStructure(null);
+            return;
+        }
         drag.moved = true;
         const next = drag.kind === "corner"
             ? moveStructureCorner(drag.source, drag.cornerId!, {
@@ -902,7 +1321,7 @@ export default function AdminFloorPlan2D({
             })
             : drag.kind === "walls"
                 ? moveStructureWalls(drag.source, drag.wallIds ?? [], delta)
-                : moveStructureWall(drag.source, drag.wallId ?? "", delta);
+                : moveStructureWallAnchored(drag.source, drag.wallId ?? "", delta);
         setPreviewStructure(next);
     };
 
@@ -939,10 +1358,21 @@ export default function AdminFloorPlan2D({
         setPreviewStructure(null);
     };
 
+    const handlePointerCancel = (event: PointerEvent<SVGSVGElement>) => {
+        if (dragRef.current?.pointerId !== event.pointerId) return;
+        cancelActiveDrag();
+    };
+
     const handleClick = (event: MouseEvent<SVGSVGElement>) => {
         if (suppressClick.current || readOnly) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest("[data-blueprint]")) return;
+        const regionId = target?.closest("[data-region-id]")?.getAttribute("data-region-id");
+        if (tool === "select" && regionId) {
+            onSelectWall(null);
+            onSelectRegion(regionId);
+            return;
+        }
         if (calibrationStep === "idle" && target?.closest("[data-wall-id]")) {
             if (tool === "select") return;
         }
@@ -979,6 +1409,29 @@ export default function AdminFloorPlan2D({
         ) {
             event.preventDefault();
             onBlueprintRotationChange(blueprintRotation + Math.PI / 2);
+        } else if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.repeat &&
+            event.key.toLowerCase() === "f"
+        ) {
+            event.preventDefault();
+            fitToContent();
+        } else if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.repeat &&
+            TOOLS.some(item => item.shortcut.toLowerCase() === event.key.toLowerCase())
+        ) {
+            const shortcutTool = TOOLS.find(item =>
+                item.shortcut.toLowerCase() === event.key.toLowerCase()
+            );
+            if (shortcutTool) {
+                event.preventDefault();
+                onToolChange(shortcutTool.id);
+            }
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
             event.preventDefault();
             if (event.shiftKey) onRedo();
@@ -1077,6 +1530,7 @@ export default function AdminFloorPlan2D({
     const activeFloorIssues = validation.issues.filter(issue => issue.floorId === activeFloorId);
     const issueWallIds = new Set(activeFloorIssues.flatMap(issue => issue.wallIds));
     const issueCornerIds = new Set(activeFloorIssues.flatMap(issue => issue.cornerIds));
+    const issueRoomIds = new Set(activeFloorIssues.flatMap(issue => issue.roomIds));
     const issueStairIds = new Set(activeFloorIssues.flatMap(issue => issue.stairIds));
     const previewStairModel: StructureStaircase | null = previewStair
         ? {
@@ -1108,13 +1562,17 @@ export default function AdminFloorPlan2D({
         : landingPreviewCorners
             ? staircasePreviewFeedback
             : null;
-    const patternOriginX = viewport.x - width / (2 * viewport.scale) - 2;
-    const patternOriginZ = viewport.z - height / (2 * viewport.scale) - 2;
-    const visibleWorldWidth = screenScaleForWorld(viewport.scale, width) + 4;
-    const visibleWorldHeight = screenScaleForWorld(viewport.scale, height) + 4;
     const transform = `translate(${width / 2 - viewport.x * viewport.scale} ${height / 2 + viewport.z * viewport.scale}) scale(${viewport.scale} ${-viewport.scale})`;
     const minorGrid = structure.gridSize;
     const majorGrid = Math.max(1, Math.round(1 / minorGrid)) * minorGrid;
+    const gridBounds = getDraftGridBounds(
+        viewport,
+        width,
+        height,
+        minorGrid,
+        majorGrid
+    );
+    const validationListId = `${floorPatternPrefix}-validation-list`;
 
     return (
         <div className={`admin-floorplan-2d${readOnly ? " is-readonly" : ""}`} ref={rootRef}>
@@ -1126,7 +1584,7 @@ export default function AdminFloorPlan2D({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
+                onPointerCancel={handlePointerCancel}
                 onClick={handleClick}
                 onWheel={handleWheel}
                 onContextMenu={event => event.preventDefault()}
@@ -1135,37 +1593,58 @@ export default function AdminFloorPlan2D({
                 onPointerLeave={() => {
                     setCursorWorld(null);
                     setPreviewPoint(null);
+                    setSnapGuides(null);
                     onCalibrationMove(null);
                 }}
             >
                 <defs>
-                    <pattern id="fp-grid-minor" width={minorGrid} height={minorGrid} patternUnits="userSpaceOnUse" x={patternOriginX} y={patternOriginZ}>
-                        <path d={`M ${minorGrid} 0 L 0 0 0 ${minorGrid}`} fill="none" stroke="#e8e9eb" strokeWidth={0.012} />
+                    <pattern id={`${floorPatternPrefix}-grid-minor`} width={minorGrid} height={minorGrid} patternUnits="userSpaceOnUse" x={gridBounds.minorOriginX} y={gridBounds.minorOriginZ}>
+                        <path d={`M ${minorGrid} 0 L 0 0 0 ${minorGrid}`} fill="none" stroke="#e8e9eb" strokeWidth={1 / viewport.scale} />
                     </pattern>
-                    <pattern id="fp-grid-major" width={majorGrid} height={majorGrid} patternUnits="userSpaceOnUse" x={patternOriginX} y={patternOriginZ}>
-                        <path d={`M ${majorGrid} 0 L 0 0 0 ${majorGrid}`} fill="none" stroke="#d7dade" strokeWidth={0.02} />
+                    <pattern id={`${floorPatternPrefix}-grid-major`} width={majorGrid} height={majorGrid} patternUnits="userSpaceOnUse" x={gridBounds.majorOriginX} y={gridBounds.majorOriginZ}>
+                        <path d={`M ${majorGrid} 0 L 0 0 0 ${majorGrid}`} fill="none" stroke="#d7dade" strokeWidth={1.25 / viewport.scale} />
                     </pattern>
+                    {floorSurfaceAppearances
+                        .filter(surface => surface.textureUrl !== null)
+                        .map(surface => (
+                            <pattern
+                                key={surface.region.id}
+                                id={surface.patternId}
+                                width={surface.patternWidth}
+                                height={surface.patternHeight}
+                                patternUnits="userSpaceOnUse"
+                                x={0}
+                                y={0}
+                            >
+                                <image
+                                    href={surface.textureUrl ?? undefined}
+                                    width={surface.patternWidth}
+                                    height={surface.patternHeight}
+                                    preserveAspectRatio="none"
+                                />
+                            </pattern>
+                        ))}
                 </defs>
                 <rect width={width} height={height} fill="#fbfbfa" pointerEvents="none" />
                 <g transform={transform}>
                     <rect
-                        x={patternOriginX}
-                        y={patternOriginZ}
-                        width={visibleWorldWidth}
-                        height={visibleWorldHeight}
-                        fill="url(#fp-grid-minor)"
+                        x={gridBounds.x}
+                        y={gridBounds.z}
+                        width={gridBounds.width}
+                        height={gridBounds.height}
+                        fill={`url(#${floorPatternPrefix}-grid-minor)`}
                         pointerEvents="none"
                     />
                     <rect
-                        x={patternOriginX}
-                        y={patternOriginZ}
-                        width={visibleWorldWidth}
-                        height={visibleWorldHeight}
-                        fill="url(#fp-grid-major)"
+                        x={gridBounds.x}
+                        y={gridBounds.z}
+                        width={gridBounds.width}
+                        height={gridBounds.height}
+                        fill={`url(#${floorPatternPrefix}-grid-major)`}
                         pointerEvents="none"
                     />
-                    <path d={`M ${patternOriginX} 0 H ${patternOriginX + visibleWorldWidth}`} stroke="#cdd1d5" strokeWidth={0.025} pointerEvents="none" />
-                    <path d={`M 0 ${patternOriginZ} V ${patternOriginZ + visibleWorldHeight}`} stroke="#cdd1d5" strokeWidth={0.025} pointerEvents="none" />
+                    <path d={`M ${gridBounds.x} 0 H ${gridBounds.x + gridBounds.width}`} stroke="#cdd1d5" strokeWidth={1 / viewport.scale} pointerEvents="none" />
+                    <path d={`M 0 ${gridBounds.z} V ${gridBounds.z + gridBounds.height}`} stroke="#cdd1d5" strokeWidth={1 / viewport.scale} pointerEvents="none" />
                     {blueprintUrl && blueprintVisible && (
                         <g
                             data-blueprint="true"
@@ -1185,16 +1664,67 @@ export default function AdminFloorPlan2D({
                             </g>
                         </g>
                     )}
-                    {regions.map(region => (
-                        <polygon
-                            key={region.id}
-                            points={region.corners.map(point => `${point.x},${point.z}`).join(" ")}
-                            fill={activeFloorIssues.some(issue => issue.roomIds.includes(region.id)) ? "#fecaca" : "#dbeafe"}
-                            fillOpacity={activeFloorIssues.some(issue => issue.roomIds.includes(region.id)) ? 0.62 : 0.5}
-                            stroke="none"
-                            pointerEvents="none"
-                        />
-                    ))}
+                    {floorSurfaceAppearances.map(surface => {
+                        const hasIssue = issueRoomIds.has(surface.region.id);
+                        const selected = surface.region.id === selectedRegionId;
+                        return (
+                            <g key={surface.region.id}>
+                                <path
+                                    d={getRegionBoundaryPath(surface.region)}
+                                    fillRule="evenodd"
+                                    fill={hasIssue
+                                        ? "#fecaca"
+                                        : surface.textureUrl
+                                            ? `url(#${surface.patternId})`
+                                            : surface.fill}
+                                    fillOpacity={hasIssue ? 0.62 : surface.textureUrl ? 0.88 : 0.5}
+                                    stroke="none"
+                                    pointerEvents="none"
+                                >
+                                    <title>
+                                        {`${surface.isAssigned ? "Assigned" : "Default"} floor finish: ${surface.materialName} · ${Math.abs(surface.region.area).toFixed(2)} m²`}
+                                    </title>
+                                </path>
+                                <path
+                                    d={getRegionBoundaryPath(surface.region)}
+                                    data-region-id={surface.region.id}
+                                    fill="transparent"
+                                    fillRule="evenodd"
+                                    stroke="none"
+                                    pointerEvents={tool === "select" ? "all" : "none"}
+                                />
+                                {selected && (
+                                    <path
+                                        d={getRegionBoundaryPath(surface.region)}
+                                        fill="none"
+                                        fillRule="evenodd"
+                                        stroke="#147bb2"
+                                        strokeWidth={2 / viewport.scale}
+                                        pointerEvents="none"
+                                    />
+                                )}
+                                {surface.labelPoint &&
+                                    surface.labelPoint.clearance * viewport.scale >= 8 && (
+                                        <g
+                                            className="admin-floorplan-area-label"
+                                            transform={`translate(${surface.labelPoint.x} ${surface.labelPoint.z}) scale(1 -1)`}
+                                        >
+                                            <text
+                                                textAnchor="middle"
+                                                fontSize={12 / viewport.scale}
+                                                fontWeight="600"
+                                                fill="#334155"
+                                                stroke="#fff"
+                                                strokeWidth={3 / viewport.scale}
+                                                paintOrder="stroke"
+                                            >
+                                                {Math.abs(surface.region.area).toFixed(2)} m²
+                                            </text>
+                                        </g>
+                                    )}
+                            </g>
+                        );
+                    })}
                     {structure.stairs
                         .filter(stair => !(stair.id === movingStairId && pendingStairStart))
                         .map(stair => {
@@ -1277,20 +1807,32 @@ export default function AdminFloorPlan2D({
                     )}
                     {drawnWalls.map(wall => {
                         const selected = selectedWallIds.includes(wall.id) || selectedWallId === wall.id;
+                        const hovered = wallHoverPreview?.wallId === wall.id &&
+                            (tool === "wall" || tool === "split");
                         const invalid = issueWallIds.has(wall.id);
                         const x1 = wall.start.position.x;
                         const z1 = wall.start.position.z;
                         const x2 = wall.end.position.x;
                         const z2 = wall.end.position.z;
                         return (
-                            <g key={wall.id} data-wall-id={wall.id} className={selected ? "is-selected" : ""}>
+                            <g
+                                key={wall.id}
+                                data-wall-id={wall.id}
+                                className={`${selected ? "is-selected" : ""}${hovered ? " is-hovered" : ""}`}
+                            >
                                 <line
                                     data-wall-id={wall.id}
                                     x1={x1}
                                     y1={z1}
                                     x2={x2}
                                     y2={z2}
-                                    stroke={invalid ? "#dc2626" : selected ? "#1788c9" : "#374151"}
+                                    stroke={invalid
+                                        ? "#dc2626"
+                                        : selected
+                                            ? "#1788c9"
+                                            : hovered
+                                                ? "#0e7490"
+                                                : "#374151"}
                                     strokeWidth={Math.max(structure.wallThickness, 3 / viewport.scale)}
                                     strokeLinecap="square"
                                     pointerEvents="stroke"
@@ -1305,19 +1847,6 @@ export default function AdminFloorPlan2D({
                                     pointerEvents="stroke"
                                     data-wall-id={wall.id}
                                 />
-                                {selected && (
-                                    <g transform={`translate(${(x1 + x2) / 2} ${(z1 + z2) / 2}) scale(1 -1)`} pointerEvents="none">
-                                        <text
-                                            textAnchor="middle"
-                                            y={-Math.max(structure.wallThickness, 0.12) - 0.12}
-                                            fontSize={12 / viewport.scale}
-                                            fontWeight="600"
-                                            fill="#126c9f"
-                                        >
-                                            {measureWall(wall).toFixed(2)} m
-                                        </text>
-                                    </g>
-                                )}
                             </g>
                         );
                     })}
@@ -1338,11 +1867,11 @@ export default function AdminFloorPlan2D({
                                 className="admin-floorplan-endpoint"
                             />
                         ))}
-                    {structure.corners
+                    {getUniqueCornersById(structure.corners)
                         .filter(corner => issueCornerIds.has(corner.id))
                         .map(corner => (
                             <circle
-                                key={`issue-${corner.id}`}
+                                key={`validation-corner:${corner.id}`}
                                 cx={corner.position.x}
                                 cy={corner.position.z}
                                 r={8 / viewport.scale}
@@ -1354,7 +1883,7 @@ export default function AdminFloorPlan2D({
                         ))}
                     {activeFloorIssues.map(issue => (
                         <g
-                            key={issue.id}
+                            key={`validation-issue:${issue.id}`}
                             className={`admin-floorplan-issue-marker${issue.id === focusedIssueId ? " is-focused" : ""}`}
                             transform={`translate(${issue.location.x} ${issue.location.z})`}
                             pointerEvents="none"
@@ -1379,11 +1908,6 @@ export default function AdminFloorPlan2D({
                                 strokeDasharray={`${0.08} ${0.06}`}
                                 pointerEvents="none"
                             />
-                            <g transform={`translate(${(pendingWallStart.x + previewPoint.x) / 2} ${(pendingWallStart.z + previewPoint.z) / 2}) scale(1 -1)`} pointerEvents="none">
-                                <text textAnchor="middle" y={-0.12} fontSize={12 / viewport.scale} fill="#126c9f" fontWeight="600">
-                                    {Math.hypot(previewPoint.x - pendingWallStart.x, previewPoint.z - pendingWallStart.z).toFixed(2)} m
-                                </text>
-                            </g>
                         </>
                     )}
                     {pendingRoomStart && previewPoint && tool === "room" && (
@@ -1449,17 +1973,78 @@ export default function AdminFloorPlan2D({
                             pointerEvents="none"
                         />
                     )}
-                    {cursorWorld && (
-                        <g pointerEvents="none">
-                            <circle
-                                cx={cursorWorld.x}
-                                cy={cursorWorld.z}
-                                r={4 / viewport.scale}
-                                fill="#0e7490"
-                                opacity={0.8}
+                    {snapGuides?.alignedX !== null && snapGuides?.alignedX !== undefined && (
+                        <line
+                            x1={snapGuides.alignedX}
+                            y1={gridBounds.z}
+                            x2={snapGuides.alignedX}
+                            y2={gridBounds.z + gridBounds.height}
+                            stroke="#0891b2"
+                            strokeWidth={1 / viewport.scale}
+                            strokeDasharray={`${6 / viewport.scale} ${4 / viewport.scale}`}
+                            pointerEvents="none"
+                        />
+                    )}
+                    {snapGuides?.alignedZ !== null && snapGuides?.alignedZ !== undefined && (
+                        <line
+                            x1={gridBounds.x}
+                            y1={snapGuides.alignedZ}
+                            x2={gridBounds.x + gridBounds.width}
+                            y2={snapGuides.alignedZ}
+                            stroke="#0891b2"
+                            strokeWidth={1 / viewport.scale}
+                            strokeDasharray={`${6 / viewport.scale} ${4 / viewport.scale}`}
+                            pointerEvents="none"
+                        />
+                    )}
+                    {snapGuides?.wallId && structure.walls
+                        .filter(wall => wall.id === snapGuides.wallId)
+                        .map(wall => (
+                            <line
+                                key={`snap-wall:${wall.id}`}
+                                x1={wall.start.position.x}
+                                y1={wall.start.position.z}
+                                x2={wall.end.position.x}
+                                y2={wall.end.position.z}
+                                stroke="#0891b2"
+                                strokeWidth={Math.max(3 / viewport.scale, structure.wallThickness)}
+                                strokeDasharray={`${8 / viewport.scale} ${4 / viewport.scale}`}
+                                pointerEvents="none"
                             />
+                        ))}
+                    {wallHoverPreview && (
+                        <circle
+                            data-wall-hover-point={wallHoverPreview.wallId}
+                            cx={wallHoverPreview.point.x}
+                            cy={wallHoverPreview.point.z}
+                            r={5 / viewport.scale}
+                            fill="#fff"
+                            stroke="#111827"
+                            strokeWidth={1.5 / viewport.scale}
+                            pointerEvents="none"
+                        />
+                    )}
+                    {cursorWorld && tool !== "select" && (
+                        <g
+                            className="admin-floorplan-cursor"
+                            transform={`translate(${cursorWorld.x} ${cursorWorld.z})`}
+                            pointerEvents="none"
+                        >
+                            <circle r={5 / viewport.scale} />
+                            <path d={`M ${-9 / viewport.scale} 0 H ${9 / viewport.scale} M 0 ${-9 / viewport.scale} V ${9 / viewport.scale}`} />
                         </g>
                     )}
+                </g>
+                <g className="admin-floorplan-dimensions" pointerEvents="none">
+                    {placedDimensions.map(dimension => (
+                        <DimensionLine
+                            key={dimension.id}
+                            dimension={dimension}
+                            viewport={viewport}
+                            width={width}
+                            height={height}
+                        />
+                    ))}
                 </g>
             </svg>
 
@@ -1468,7 +2053,7 @@ export default function AdminFloorPlan2D({
                     <button
                         key={item.id}
                         type="button"
-                        className={tool === item.id ? "active" : ""}
+                        className={`admin-floorplan-tool${tool === item.id ? " active" : ""}`}
                         disabled={readOnly}
                         onClick={() => {
                             setPendingWallStart(null);
@@ -1476,19 +2061,33 @@ export default function AdminFloorPlan2D({
                             setPendingRoomStart(null);
                             setPendingStairStart(null);
                             setPreviewPoint(null);
+                            setSnapGuides(null);
                             onToolChange(item.id);
                         }}
-                        title={`${item.label} tool`}
+                        title={`${item.label} tool (${item.shortcut})`}
+                        aria-label={`${item.label} tool`}
                         aria-pressed={tool === item.id}
                     >
-                        {item.label}
+                        <item.icon size={16} aria-hidden="true" />
                     </button>
                 ))}
-                <span className="admin-floorplan-toolbar-divider" />
-                <button type="button" onClick={fitToContent} title="Fit plan to view">Fit</button>
-                <button type="button" onClick={() => setViewport(current => ({ ...current, scale: Math.min(240, current.scale * 1.2) }))} title="Zoom in">+</button>
-                <button type="button" onClick={() => setViewport(current => ({ ...current, scale: Math.max(12, current.scale / 1.2) }))} title="Zoom out">−</button>
+                <span className="admin-floorplan-toolbar-divider" aria-hidden="true" />
+                <button type="button" onClick={fitToContent} title="Fit plan to view (F)" aria-label="Fit plan to view">
+                    <Maximize2 size={16} aria-hidden="true" />
+                </button>
+                <button type="button" onClick={() => setViewport(current => ({ ...current, scale: Math.min(240, current.scale * 1.2) }))} title="Zoom in" aria-label="Zoom in">
+                    <ZoomIn size={16} aria-hidden="true" />
+                </button>
+                <button type="button" onClick={() => setViewport(current => ({ ...current, scale: Math.max(12, current.scale / 1.2) }))} title="Zoom out" aria-label="Zoom out">
+                    <ZoomOut size={16} aria-hidden="true" />
+                </button>
             </div>
+
+            {floorMaterialError && (
+                <div className="admin-floorplan-material-warning" role="status">
+                    Floor finish preview is limited: {floorMaterialError}
+                </div>
+            )}
 
             {activeStaircasePreviewFeedback && (
                 <div
@@ -1505,35 +2104,54 @@ export default function AdminFloorPlan2D({
                 </div>
             )}
 
-            <aside className="admin-floorplan-validation" aria-label="Structural validation">
+            <aside
+                className={`admin-floorplan-validation${validationExpanded ? " is-expanded" : ""}`}
+                aria-label="Structural validation"
+            >
                 <header>
-                    <strong>Structural validation</strong>
-                    <span className={validation.errorCount > 0 ? "has-errors" : "is-valid"}>
-                        {validation.errorCount} errors · {validation.warningCount} warnings
-                    </span>
+                    <button
+                        type="button"
+                        className="admin-floorplan-validation-toggle"
+                        aria-expanded={validationExpanded}
+                        aria-controls={validationListId}
+                        onClick={() => setValidationExpanded(value => !value)}
+                    >
+                        <strong>Validation</strong>
+                        <span className={validation.errorCount > 0 ? "has-errors" : "is-valid"}>
+                            {validation.errorCount} errors · {validation.warningCount} warnings
+                        </span>
+                        <ChevronDown
+                            size={14}
+                            aria-hidden="true"
+                            className={validationExpanded ? "is-expanded" : ""}
+                        />
+                    </button>
                 </header>
-                {validation.issues.length === 0 ? (
-                    <p className="admin-floorplan-validation-empty">No structural issues detected.</p>
-                ) : (
-                    <div className="admin-floorplan-validation-list" role="list">
-                        {validation.issues.map(issue => (
-                            <button
-                                key={issue.id}
-                                type="button"
-                                role="listitem"
-                                className={`admin-floorplan-validation-item ${issue.severity}${issue.id === focusedIssueId ? " is-focused" : ""}`}
-                                onClick={() => {
-                                    onNavigateValidationIssue(issue);
-                                    if (issue.floorId === activeFloorId) focusIssueGeometry(issue);
-                                }}
-                                title={`Go to ${issue.floorId}: ${issue.message}`}
-                            >
-                                <span className="admin-floorplan-validation-floor">{issue.floorId}</span>
-                                <span>{issue.message}</span>
-                            </button>
-                        ))}
-                    </div>
-                )}
+                <div
+                    id={validationListId}
+                    className="admin-floorplan-validation-list"
+                    role="list"
+                    hidden={!validationExpanded}
+                >
+                    {validation.issues.length === 0 ? (
+                        <p className="admin-floorplan-validation-empty">No structural issues detected.</p>
+                    ) : validation.issues.map(issue => (
+                        <button
+                            key={`validation-card:${issue.id}`}
+                            type="button"
+                            role="listitem"
+                            className={`admin-floorplan-validation-item ${issue.severity}${issue.id === focusedIssueId ? " is-focused" : ""}`}
+                            onClick={() => {
+                                onNavigateValidationIssue(issue);
+                                if (issue.floorId === activeFloorId) focusIssueGeometry(issue);
+                            }}
+                            title={`Go to ${issue.floorId}: ${issue.message}`}
+                        >
+                            <span className="admin-floorplan-validation-floor">{issue.floorId}</span>
+                            <span>{issue.message}</span>
+                        </button>
+                    ))}
+                </div>
             </aside>
 
             {selectedWall && (
@@ -1663,11 +2281,7 @@ export default function AdminFloorPlan2D({
                 </div>
             )}
 
-            <div className="admin-floorplan-readout" aria-live="polite">
-                <span>{cursorWorld ? `X ${cursorWorld.x.toFixed(2)} m · Z ${cursorWorld.z.toFixed(2)} m` : "Metric coordinates"}</span>
-                <span>{structure.gridSize.toFixed(2)} m grid</span>
-                <span>Wheel: zoom · Middle/Space drag: pan · Esc: cancel</span>
-            </div>
+  
         </div>
     );
 }

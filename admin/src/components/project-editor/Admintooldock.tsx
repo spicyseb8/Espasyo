@@ -11,6 +11,7 @@ import {
     MousePointer2,
     PenLine,
     Ruler,
+    Scissors,
     SlidersHorizontal,
     Square,
     Trash2,
@@ -24,6 +25,7 @@ import "./AdminToolDock.css";
 export type AdminStructuralTool =
     | "select"
     | "wall"
+    | "split"
     | "room"
     | "door"
     | "window"
@@ -81,6 +83,7 @@ interface AdminToolDockProps {
 const TOOLS = [
     { id: "select", label: "Select", icon: MousePointer2 },
     { id: "wall", label: "Walls", icon: PenLine },
+    { id: "split", label: "Split", icon: Scissors },
     { id: "room", label: "Rooms", icon: Square },
     { id: "staircase", label: "Stairs", icon: ArrowUp }
 ] as const;
