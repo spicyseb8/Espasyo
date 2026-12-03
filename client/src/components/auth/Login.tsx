@@ -60,28 +60,14 @@ import {
   saveLegalAcceptance,
 } from "@/services/legalAcceptance";
 import { LEGAL_DOCUMENT_VERSIONS } from "../../../../shared/legalDocumentVersions.mjs";
+import {
+  LEGAL_ACCEPTANCE_UNAVAILABLE_MESSAGE,
+  runLegalAcceptanceCheck,
+  writeLegalAcceptanceCache,
+} from "@/services/legalAcceptanceFlow.mjs";
 
 type LoginMode = "login" | "forgot" | "reset";
-type LegalModalPurpose = "reading" | "login" | "acceptance";
-
-const LEGAL_ACCEPTANCE_CACHE_KEY = "espasyo.legal-acceptance";
-
-function hasCachedLegalAcceptance(email: string): boolean {
-  try {
-    const stored = window.localStorage.getItem(LEGAL_ACCEPTANCE_CACHE_KEY);
-    if (!stored) return false;
-    const acceptance: unknown = JSON.parse(stored);
-    if (!acceptance || typeof acceptance !== "object") return false;
-
-    const cached = acceptance as Record<string, unknown>;
-    return cached.email === email.trim().toLowerCase() &&
-      cached.termsVersion === LEGAL_DOCUMENT_VERSIONS.termsVersion &&
-      cached.privacyPolicyVersion === LEGAL_DOCUMENT_VERSIONS.privacyPolicyVersion;
-  } catch (error) {
-    console.warn("Unable to read cached legal acceptance:", error);
-    return false;
-  }
-}
+type LegalModalPurpose = "reading" | "acceptance";
 
 export function LoginForm({
   className,
@@ -154,7 +140,7 @@ export function LoginForm({
   const [showSuspendedDialog, setShowSuspendedDialog] = useState(false);
   const [activeLegalDocument, setActiveLegalDocument] = useState<LegalDocument>("terms");
   const [legalModalOpen, setLegalModalOpen] = useState(false);
-  const [legalModalPurpose, setLegalModalPurpose] = useState<LegalModalPurpose>("login");
+  const [legalModalPurpose, setLegalModalPurpose] = useState<LegalModalPurpose>("reading");
   const [termsRead, setTermsRead] = useState(false);
   const [privacyPolicyRead, setPrivacyPolicyRead] = useState(false);
   const [legalProgress, setLegalProgress] = useState(0);
@@ -192,12 +178,7 @@ export function LoginForm({
     "project-participation": 0,
     "project-adjustment": 0,
   });
-  const acceptanceChoice = useRef({
-    termsRead: false,
-    privacyPolicyRead: false,
-    agreedToPolicies: false,
-    email: "",
-  });
+  const acceptanceChoice = useRef({ email: "" });
   const acceptanceSaveInFlight = useRef(false);
   const authenticationInFlight = useRef(false);
   const canSubmit = !loading && !resendingVerification && !pendingAcceptanceUser;
@@ -281,10 +262,8 @@ export function LoginForm({
       if (scrollArea.scrollTop + scrollArea.clientHeight >= scrollArea.scrollHeight - 4) {
         if (activeLegalDocument === "terms") {
           setTermsRead(true);
-          acceptanceChoice.current.termsRead = true;
         } else {
           setPrivacyPolicyRead(true);
-          acceptanceChoice.current.privacyPolicyRead = true;
         }
       }
     };
@@ -307,24 +286,16 @@ export function LoginForm({
     const acceptedEmail = auth.currentUser?.email?.trim().toLowerCase();
     if (acceptedEmail) {
       try {
-        window.localStorage.setItem(
-          LEGAL_ACCEPTANCE_CACHE_KEY,
-          JSON.stringify({
-            email: acceptedEmail,
-            termsVersion: LEGAL_DOCUMENT_VERSIONS.termsVersion,
-            privacyPolicyVersion: LEGAL_DOCUMENT_VERSIONS.privacyPolicyVersion,
-          }),
+        writeLegalAcceptanceCache(
+          window.localStorage,
+          acceptedEmail,
+          LEGAL_DOCUMENT_VERSIONS,
         );
       } catch (error) {
         console.warn("Unable to cache legal acceptance:", error);
       }
     }
-    acceptanceChoice.current = {
-      termsRead: true,
-      privacyPolicyRead: true,
-      agreedToPolicies: true,
-      email: acceptedEmail ?? "",
-    };
+    acceptanceChoice.current.email = acceptedEmail ?? "";
     setPendingAcceptanceUser(null);
     setAcceptanceNeedsReview(false);
     setAcceptanceSaveError("");
@@ -406,51 +377,42 @@ export function LoginForm({
       return false;
     }
 
-    try {
-      const accepted = await verifyAgreement(user);
-      if (isCancelled() || auth.currentUser?.uid !== user.uid) return false;
-      if (accepted) {
-        return continueToRequestedPath();
-      }
-
-      setPendingAcceptanceUser(user);
-      setAcceptanceNeedsReview(true);
-      setAcceptanceSaveError("");
-      const choice = acceptanceChoice.current;
-      if (
-        choice.termsRead &&
-        choice.privacyPolicyRead &&
-        choice.agreedToPolicies &&
-        choice.email === user.email?.trim().toLowerCase()
-      ) {
-        try {
-          await saveLegalAcceptance(user);
-          if (!await verifyAgreement(user, true)) {
-            throw new Error("We could not verify your agreement. Please retry.");
-          }
-          if (isCancelled() || auth.currentUser?.uid !== user.uid) return false;
-          return continueToRequestedPath();
-        } catch (saveError) {
-          if (isCancelled() || auth.currentUser?.uid !== user.uid) return false;
-          console.error("Unable to save client agreement acceptance:", saveError);
-          setAcceptanceSaveError(
-            saveError instanceof Error
-              ? saveError.message
-              : "We could not save your agreement. Please retry.",
-          );
-        }
-        return false;
-      }
-      return false;
-    } catch (verificationError) {
-      if (isCancelled() || auth.currentUser?.uid !== user.uid) return false;
-      console.error("Unable to verify client agreement acceptance:", verificationError);
-      await signOut(auth);
-      setPendingAcceptanceUser(null);
-      setAcceptanceNeedsReview(false);
-      setError("We could not verify your agreement. Please sign in again and retry.");
-      return false;
-    }
+    const outcome = await runLegalAcceptanceCheck(
+      () => verifyAgreement(user),
+      {
+        onAccepted: () => {
+          if (isCancelled() || auth.currentUser?.uid !== user.uid) return;
+          continueToRequestedPath();
+        },
+        onNotAccepted: () => {
+          if (isCancelled() || auth.currentUser?.uid !== user.uid) return;
+          setPendingAcceptanceUser(user);
+          setAcceptanceNeedsReview(true);
+          setAcceptanceSaveError("");
+          setActiveLegalDocument("terms");
+          setLegalModalPurpose("acceptance");
+          setLegalModalOpen(true);
+        },
+        onUnavailable: verificationError => {
+          if (isCancelled() || auth.currentUser?.uid !== user.uid) return;
+          console.error("Unable to verify client agreement acceptance:", verificationError);
+          setPendingAcceptanceUser(user);
+          setAcceptanceNeedsReview(false);
+          setAcceptanceSaveError(LEGAL_ACCEPTANCE_UNAVAILABLE_MESSAGE);
+        },
+        onUnauthorized: async verificationError => {
+          if (isCancelled() || auth.currentUser?.uid !== user.uid) return;
+          console.error("Unable to verify client agreement acceptance:", verificationError);
+          await signOut(auth);
+          setPendingAcceptanceUser(null);
+          setAcceptanceNeedsReview(false);
+          setError("We could not verify your agreement. Please sign in again and retry.");
+        },
+      },
+    );
+    return outcome.status === "accepted" &&
+      !isCancelled() &&
+      auth.currentUser?.uid === user.uid;
   }, [continueToRequestedPath, verifyAgreement]);
 
   useEffect(() => {
@@ -502,6 +464,69 @@ export function LoginForm({
     } finally {
       setSavingAcceptance(false);
       acceptanceSaveInFlight.current = false;
+    }
+  }
+
+  async function retryAgreementVerification() {
+    if (!pendingAcceptanceUser || acceptanceSaveInFlight.current) return;
+    acceptanceSaveInFlight.current = true;
+    setSavingAcceptance(true);
+    setAcceptanceSaveError("");
+    const user = pendingAcceptanceUser;
+
+    try {
+      await runLegalAcceptanceCheck(
+        () => verifyAgreement(user, true),
+        {
+          onAccepted: () => {
+            if (auth.currentUser?.uid === user.uid) continueToRequestedPath();
+          },
+          onNotAccepted: () => {
+            if (auth.currentUser?.uid !== user.uid) return;
+            setAcceptanceNeedsReview(true);
+            setAcceptanceSaveError("");
+            setActiveLegalDocument("terms");
+            setLegalModalPurpose("acceptance");
+            setLegalModalOpen(true);
+          },
+          onUnavailable: verificationError => {
+            if (auth.currentUser?.uid !== user.uid) return;
+            console.error("Unable to verify client agreement acceptance:", verificationError);
+            setAcceptanceSaveError(LEGAL_ACCEPTANCE_UNAVAILABLE_MESSAGE);
+          },
+          onUnauthorized: async verificationError => {
+            if (auth.currentUser?.uid !== user.uid) return;
+            console.error("Unable to verify client agreement acceptance:", verificationError);
+            await signOut(auth);
+            setPendingAcceptanceUser(null);
+            setAcceptanceNeedsReview(false);
+            setError("We could not verify your agreement. Please sign in again and retry.");
+          },
+        },
+      );
+    } catch (verificationError) {
+      console.error("Unable to retry client agreement verification:", verificationError);
+      setAcceptanceSaveError(
+        verificationError instanceof Error
+          ? verificationError.message
+          : "We could not verify your agreement. Please retry.",
+      );
+    } finally {
+      setSavingAcceptance(false);
+      acceptanceSaveInFlight.current = false;
+    }
+  }
+
+  async function signOutPendingAcceptance() {
+    try {
+      await signOut(auth);
+      setPendingAcceptanceUser(null);
+      setAcceptanceNeedsReview(false);
+      setAcceptanceSaveError("");
+      setError("");
+    } catch (signOutError) {
+      console.error("Unable to sign out after agreement verification:", signOutError);
+      setAcceptanceSaveError("Unable to sign out. Please try again.");
     }
   }
 
@@ -706,15 +731,7 @@ export function LoginForm({
     setError("");
     setStatusMessage("");
     setShowResendVerification(false);
-    if (
-      (termsRead && privacyPolicyRead && agreedToPolicies) ||
-      hasCachedLegalAcceptance(email)
-    ) {
-      void handleLogin();
-      return;
-    }
-
-    openLegalDocument(termsRead ? "privacy" : "terms", "login");
+    void handleLogin();
   };
 
   if (loading) {
@@ -769,7 +786,6 @@ export function LoginForm({
                       setShowResendVerification(false);
                       if (nextEmail.trim().toLowerCase() !== acceptanceChoice.current.email) {
                         setAgreedToPolicies(false);
-                        acceptanceChoice.current.agreedToPolicies = false;
                       }
                       setError("");
                     }}
@@ -988,7 +1004,7 @@ export function LoginForm({
 
       {mode === "login" && !pendingAcceptanceUser && (
         <p className="px-6 text-center text-sm text-muted-foreground">
-          By continuing, you agree to our{" "}
+          Review our{" "}
           <button
             type="button"
             className="text-foreground underline underline-offset-4"
@@ -1044,7 +1060,6 @@ export function LoginForm({
                   onChange={event => {
                     const checked = event.target.checked;
                     setAgreedToPolicies(checked);
-                    acceptanceChoice.current.agreedToPolicies = checked;
                     acceptanceChoice.current.email = email.trim().toLowerCase();
                   }}
                   className="mt-1 size-4 accent-primary"
@@ -1060,24 +1075,38 @@ export function LoginForm({
           {acceptanceSaveError && (
             <p className="text-sm text-destructive" role="alert">{acceptanceSaveError}</p>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full"
-            disabled={savingAcceptance || (
-              acceptanceNeedsReview &&
-              (!termsRead || !privacyPolicyRead || !agreedToPolicies)
-            )}
-            onClick={() => void retryAcceptanceSave()}
-          >
-            {savingAcceptance
-              ? "Verifying..."
-              : acceptanceNeedsReview
-                ? acceptanceSaveError
-                  ? "Retry saving agreement"
-                  : "Agree and continue"
-                : "Retry verification"}
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              disabled={savingAcceptance || (
+                acceptanceNeedsReview &&
+                (!termsRead || !privacyPolicyRead || !agreedToPolicies)
+              )}
+              onClick={() => void (
+                acceptanceNeedsReview
+                  ? retryAcceptanceSave()
+                  : retryAgreementVerification()
+              )}
+            >
+              {savingAcceptance
+                ? "Verifying..."
+                : acceptanceNeedsReview
+                  ? acceptanceSaveError
+                    ? "Retry saving agreement"
+                    : "Agree and continue"
+                  : "Retry verification"}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={savingAcceptance}
+              onClick={() => void signOutPendingAcceptance()}
+            >
+              Sign out
+            </Button>
+          </div>
         </div>
       )}
 
@@ -1095,23 +1124,18 @@ export function LoginForm({
         agreed={agreedToPolicies}
         onAgreedChange={checked => {
           setAgreedToPolicies(checked);
-          acceptanceChoice.current.agreedToPolicies = checked;
           acceptanceChoice.current.email = email.trim().toLowerCase();
         }}
         primaryLabel={
           legalModalPurpose === "reading"
             ? "Done"
-            : legalModalPurpose === "acceptance"
-              ? "Agree and continue"
-              : "Agree and log in"
+            : "Agree and continue"
         }
         onPrimary={() => {
           if (legalModalPurpose === "reading") {
             setLegalModalOpen(false);
-          } else if (legalModalPurpose === "acceptance") {
-            void retryAcceptanceSave();
           } else {
-            void handleLogin();
+            void retryAcceptanceSave();
           }
         }}
         primaryDisabled={

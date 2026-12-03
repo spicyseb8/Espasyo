@@ -1,5 +1,12 @@
 import { auth } from "../firebase/firebase";
 import type { User } from "firebase/auth";
+import {
+    fetchProjectApi,
+    parseProjectApiJson,
+    ProjectApiError,
+} from "./projectApiResponse.mjs";
+
+export { ProjectApiError, ProjectApiNetworkError } from "./projectApiResponse.mjs";
 
 const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
 if (!configuredApiBaseUrl && !import.meta.env.DEV) {
@@ -8,13 +15,6 @@ if (!configuredApiBaseUrl && !import.meta.env.DEV) {
 
 const API_BASE_URL = (configuredApiBaseUrl || "http://localhost:5000/api")
     .replace(/\/+$/, "");
-
-export class ProjectApiError extends Error {
-    constructor(message: string, public readonly status: number) {
-        super(message);
-        this.name = "ProjectApiError";
-    }
-}
 
 async function authenticatedProjectApiRequest(
     path: string,
@@ -33,7 +33,7 @@ async function authenticatedProjectApiRequest(
         headers.set("Content-Type", "application/json");
     }
 
-    return fetch(`${API_BASE_URL}${path}`, {
+    return fetchProjectApi(`${API_BASE_URL}${path}`, {
         ...init,
         headers
     });
@@ -45,17 +45,7 @@ export async function projectApi<T>(
     user: User | null = auth.currentUser,
 ): Promise<T> {
     const response = await authenticatedProjectApiRequest(path, init, user);
-    const result = await response.json() as {
-        success?: boolean;
-        message?: string;
-    } & T;
-    if (!response.ok || result.success === false) {
-        throw new ProjectApiError(
-            result.message || "The project request failed.",
-            response.status
-        );
-    }
-    return result;
+    return parseProjectApiJson<T>(response);
 }
 
 export async function projectApiBlob(
