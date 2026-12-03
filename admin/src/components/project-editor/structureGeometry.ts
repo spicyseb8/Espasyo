@@ -1394,6 +1394,7 @@ export function moveStructureWallAnchored(
         !Number.isFinite(delta.x) ||
         !Number.isFinite(delta.z)
     ) return structure;
+    if (Math.hypot(delta.x, delta.z) <= 0.001) return structure;
 
     const movedStart: StructureCorner = {
         id: idFactory(`move:${wallId}:endpoint:start`),

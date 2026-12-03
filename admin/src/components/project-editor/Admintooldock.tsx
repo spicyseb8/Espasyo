@@ -261,21 +261,13 @@ export default function AdminToolDock({
     const [buildCategory, setBuildCategory] = useState<BuildCategory | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
     const layoutLocked = structure.layoutConfirmed;
-    const popover: DockPopover | null = openPopover ?? (tool === "staircase" ? "stairs" : null);
+    const popover: DockPopover | null = layoutLocked
+        ? openPopover === "build" ? "build" : null
+        : openPopover ?? (tool === "staircase" ? "stairs" : null);
     const placingAsset = tool === "door" || tool === "window" || tool === "opening";
 
     const activeWallTool = WALL_TOOLS.find(item => item.id === tool);
     const WallIcon = activeWallTool?.icon ?? PenLine;
-
-    // Forget the chosen build category whenever the Build popover closes.
-    useEffect(() => {
-        if (openPopover !== "build") setBuildCategory(null);
-    }, [openPopover]);
-
-    // Once the layout is confirmed, floor-plan popovers no longer exist.
-    useEffect(() => {
-        if (layoutLocked && openPopover && openPopover !== "build") setOpenPopover(null);
-    }, [layoutLocked, openPopover]);
 
     // Dismiss popovers on outside click / Escape. Not while calibrating: the
     // user has to click the scene to pick points and the popover holds the next step.
@@ -284,9 +276,13 @@ export default function AdminToolDock({
         const handlePointerDown = (event: PointerEvent) => {
             if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
             setOpenPopover(null);
+            setBuildCategory(null);
         };
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") setOpenPopover(null);
+            if (event.key === "Escape") {
+                setOpenPopover(null);
+                setBuildCategory(null);
+            }
         };
         document.addEventListener("pointerdown", handlePointerDown);
         document.addEventListener("keydown", handleKeyDown);
@@ -296,16 +292,21 @@ export default function AdminToolDock({
         };
     }, [openPopover, calibrationStep]);
 
-    const togglePopover = (name: ManualPopover) =>
-        setOpenPopover(current => (current === name ? null : name));
+    const togglePopover = (name: ManualPopover) => {
+        const next = openPopover === name ? null : name;
+        setOpenPopover(next);
+        if (next !== "build") setBuildCategory(null);
+    };
 
     const selectTool = (id: AdminStructuralTool) => {
         setOpenPopover(null);
+        setBuildCategory(null);
         onToolChange(id);
     };
 
     const confirmLayout = () => {
         setOpenPopover(null);
+        setBuildCategory(null);
         if (tool !== "select") onToolChange("select");
         onConfirmLayout();
     };
@@ -497,7 +498,10 @@ export default function AdminToolDock({
                             className="admin-dock-popover library"
                             aria-label={`${buildCategory} library`}
                         >
-                            {renderBuildLibrary(buildCategory, () => setOpenPopover(null))}
+                            {renderBuildLibrary(buildCategory, () => {
+                                setOpenPopover(null);
+                                setBuildCategory(null);
+                            })}
                         </section>
                     )}
                     <div className="admin-dock-flyout" role="group" aria-label="Build categories">

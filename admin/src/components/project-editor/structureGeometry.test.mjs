@@ -1303,6 +1303,87 @@ test("extends connected perpendicular walls when the moved junction passes their
     assert.deepEqual(redone.floors[0].structure, moved);
 });
 
+test("reversing a whole-wall drag rebuilds temporary extensions from its source snapshot", () => {
+    const bottomFar = { id: "bottom-far", position: { x: -2, y: 0, z: 0 } };
+    const bottom = { id: "bottom", position: { x: 0, y: 0, z: 0 } };
+    const junction = { id: "junction", position: { x: 0, y: 0, z: 3 } };
+    const top = { id: "top", position: { x: 0, y: 0, z: 5 } };
+    const branchEnd = { id: "branch-end", position: { x: 2, y: 0, z: 3 } };
+    const structure = {
+        ...createManagedStructure("project-1", "Plan", "client-1"),
+        corners: [bottomFar, bottom, junction, top, branchEnd],
+        walls: [
+            { id: "selected", start: bottom, end: junction },
+            { id: "continuation", start: junction, end: top },
+            { id: "branch", start: junction, end: branchEnd },
+            { id: "bottom-connection", start: bottomFar, end: bottom }
+        ],
+        windows: [{
+            id: "branch-window",
+            assetId: "window-asset",
+            wallId: "branch",
+            position: { x: 1.5, y: 1, z: 3 },
+            rotationY: 0,
+            width: 0.4,
+            height: 1,
+            depth: 0.1
+        }],
+        wallFinishes: {
+            branch: { inside: "branch-finish" }
+        }
+    };
+    const ids = new Map();
+    const idFactory = key => {
+        if (!ids.has(key)) ids.set(key, `drag:${ids.size}`);
+        return ids.get(key);
+    };
+    const moveTo = x => moveStructureWallAnchored(
+        structure,
+        "selected",
+        { x, z: 0 },
+        idFactory
+    );
+
+    const extended = moveTo(4);
+    const reversed = moveTo(1);
+    const returned = moveTo(0);
+    const reversedBranch = reversed.walls.filter(wall =>
+        Math.abs(wall.start.position.z - 3) < 1e-8 &&
+        Math.abs(wall.end.position.z - 3) < 1e-8
+    );
+    const extendedBranch = extended.walls.filter(wall =>
+        Math.abs(wall.start.position.z - 3) < 1e-8 &&
+        Math.abs(wall.end.position.z - 3) < 1e-8
+    );
+
+    assert.equal(extended.walls.find(wall => wall.id === "selected").start.position.x, 4);
+    assert.equal(
+        extendedBranch.reduce((total, wall) => total + wallLength(wall), 0),
+        4
+    );
+    assert.ok(extendedBranch.some(wall =>
+        Math.max(wall.start.position.x, wall.end.position.x) === 4
+    ));
+    assert.equal(reversed.walls.find(wall => wall.id === "selected").start.position.x, 1);
+    assert.equal(reversed.walls.find(wall => wall.id === "bottom-connection").end.position.x, 1);
+    assert.equal(
+        reversedBranch.reduce((total, wall) => total + wallLength(wall), 0),
+        2
+    );
+    assert.ok(reversedBranch.every(wall =>
+        Math.max(wall.start.position.x, wall.end.position.x) <= 2
+    ));
+    assert.ok(reversedBranch.every(wall =>
+        reversed.wallFinishes[wall.id]?.inside === "branch-finish"
+    ));
+    assert.equal(reversed.windows.length, 1);
+    assert.ok(reversedBranch.some(wall =>
+        wall.id === reversed.windows[0].wallId
+    ));
+    assert.equal(returned, structure);
+    assert.ok(reversed.walls.every(wall => wallLength(wall) > 0.001));
+});
+
 test("reconstructing a moved room boundary keeps the solved room area synchronized", () => {
     const structure = createManagedStructure("project-1", "Plan", "client-1");
     const bottomLeft = { id: "bottom-left", position: { x: 0, y: 0, z: 0 } };
