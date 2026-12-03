@@ -359,13 +359,17 @@
     background: rgba(180, 35, 24, .96);
 }
 
+.admin-editor-toast.closing {
+    animation: admin-toast-out .8s ease forwards;
+}
+
 .admin-editor.is-floorplan-2d .admin-editor-toast {
-    top: auto;
-    right: 12px;
-    bottom: 62px;
-    left: auto;
-    max-width: min(420px, calc(100vw - 80px));
-    transform: none;
+    top: calc(var(--ae-header-h) + var(--ae-gap));
+    right: auto;
+    bottom: auto;
+    left: 50%;
+    max-width: min(560px, calc(100vw - 80px));
+    transform: translateX(-50%);
 }
 
 .admin-editor-toast button {
@@ -828,9 +832,47 @@
 
 /* ---------- Animations ---------- */
 
+/* Stable staircase placement feedback */
+.admin-staircase-status {
+    position: absolute;
+    z-index: 8;
+    top: 68px;
+    left: 50%;
+    display: grid;
+    max-width: min(520px, calc(100% - 190px));
+    gap: 2px;
+    padding: 10px 14px;
+    border: 1px solid rgba(21, 128, 61, 0.18);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.94);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+    color: #166534;
+    transform: translateX(-50%);
+    text-align: center;
+    pointer-events: none;
+}
+.admin-staircase-status strong {
+    font-size: 12px;
+    font-weight: 700;
+}
+.admin-staircase-status span {
+    color: #52525b;
+    font-size: 12px;
+    line-height: 1.35;
+}
+.admin-staircase-status.error {
+    border-color: rgba(185, 28, 28, 0.18);
+    color: #b91c1c;
+}
+
 @keyframes admin-toast-in {
     from { opacity: 0; transform: translate(-50%, -8px); }
     to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@keyframes admin-toast-out {
+    from { opacity: 1; transform: translate(-50%, 0); }
+    to { opacity: 0; transform: translate(-50%, -8px); }
 }
 
 /* ---------- Responsive ---------- */

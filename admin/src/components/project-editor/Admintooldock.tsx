@@ -44,7 +44,7 @@ type CalibrationStep =
     | "enter-measurement";
 
 type DockPopover = "blueprint" | "thickness" | "walltools" | "build" | "stairs";
-type ManualPopover = Exclude<DockPopover, "stairs">;
+type ManualPopover = DockPopover;
 
 interface AdminToolDockProps {
     structure: ManagedStructure;
@@ -262,7 +262,7 @@ export default function AdminToolDock({
     const rootRef = useRef<HTMLDivElement>(null);
     const layoutLocked = structure.layoutConfirmed;
     const popover: DockPopover | null = layoutLocked
-        ? openPopover === "build" ? "build" : null
+        ? openPopover === "build" || openPopover === "stairs" ? openPopover : null
         : openPopover ?? (tool === "staircase" ? "stairs" : null);
     const placingAsset = tool === "door" || tool === "window" || tool === "opening";
 
@@ -432,7 +432,7 @@ export default function AdminToolDock({
                 </section>
             )}
 
-            {popover === "stairs" && !layoutLocked && (
+            {popover === "stairs" && (
                 <section className="admin-dock-popover" aria-label="Staircase options">
                     <h3 className="admin-dock-title">Staircase</h3>
                     <Segmented
@@ -544,12 +544,6 @@ export default function AdminToolDock({
                             expanded={popover === "walltools"}
                             onClick={() => togglePopover("walltools")}
                         />
-                        <DockButton
-                            label="Stairs"
-                            icon={<ArrowUp size={20} />}
-                            active={tool === "staircase"}
-                            onClick={() => selectTool("staircase")}
-                        />
                         <span className="admin-dock-sep" aria-hidden="true" />
                         <DockButton
                             label="Blueprint"
@@ -582,6 +576,17 @@ export default function AdminToolDock({
                             active={popover === "build" || placingAsset}
                             expanded={popover === "build"}
                             onClick={() => togglePopover("build")}
+                        />
+                        <DockButton
+                            label="Stairs"
+                            icon={<ArrowUp size={20} />}
+                            active={tool === "staircase"}
+                            expanded={popover === "stairs"}
+                            onClick={() => {
+                                setOpenPopover(current => current === "stairs" ? null : "stairs");
+                                setBuildCategory(null);
+                                onToolChange("staircase");
+                            }}
                         />
                     </>
                 )}

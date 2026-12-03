@@ -412,9 +412,27 @@ export default function AdminStructuralEditor() {
     const [revision, setRevision] = useState(1);
     const [projectName, setProjectName] = useState("Untitled floor plan");
     const [status, setStatus] = useState("");
+    const [statusClosing, setStatusClosing] = useState(false);
     const [savingAction, setSavingAction] = useState<"draft" | "publish" | null>(null);
     const [historyByFloor, setHistoryByFloor] = useState<Record<string, StructureHistoryEntry[]>>({});
     const [futureByFloor, setFutureByFloor] = useState<Record<string, StructureHistoryEntry[]>>({});
+    useEffect(() => {
+        if (!status) {
+            setStatusClosing(false);
+            return;
+        }
+        setStatusClosing(false);
+        const closingTimer = window.setTimeout(() => setStatusClosing(true), 4200);
+        const closeTimer = window.setTimeout(() => {
+            setStatus("");
+            setStatusClosing(false);
+        }, 5000);
+        return () => {
+            window.clearTimeout(closingTimer);
+            window.clearTimeout(closeTimer);
+        };
+    }, [status]);
+
     const canUndo = activeFloorId
         ? canUndoStructureHistory(historyByFloor, activeFloorId)
         : false;
@@ -1414,12 +1432,16 @@ export default function AdminStructuralEditor() {
                 action,
                 source: selectedStaircase
             });
-            setStaircasePointer(null);
+            setStaircasePointer({
+                x: selectedStaircase.position.x,
+                y: selectedStaircase.position.y,
+                z: selectedStaircase.position.z
+            });
             setStaircaseFootprintPreview(null);
             setSelectedStructureElement(null);
             setTool("staircase");
             setStaircaseDrawingPhase("sizing-footprint");
-            setStaircasePointerValid(false);
+            setStaircasePointerValid(true);
             setSelectedWallId(null);
             setSelectedRegionId(null);
             setStatus(action === "move"
@@ -3046,6 +3068,11 @@ export default function AdminStructuralEditor() {
     );
 
     const handleToolChange = (nextTool: AdminStructuralTool) => {
+        if (nextTool === "staircase" && !structure?.layoutConfirmed) {
+            setTool("select");
+            setStatus("Confirm the layout before placing stairs in the 3D editor.");
+            return;
+        }
         setActiveElementPlacement(null);
         setActiveStaircasePlacement(null);
         setSelectedStructureElement(null);
@@ -3469,6 +3496,40 @@ export default function AdminStructuralEditor() {
                             staircasePreview={staircasePreview}
                             staircaseFootprint={staircaseFootprint}
                             landingPreview={landingPreview}
+                            destinationOutline={
+                                tool === "staircase" &&
+                                staircaseDestinationForPlacement &&
+                                staircaseDestinationForPlacement !== activeFloorId
+                                    ? (() => {
+                                        const destinationFloor = floorPlans.find(floor =>
+                                            floor.floorId === staircaseDestinationForPlacement
+                                        );
+                                        if (!destinationFloor) return null;
+                                        const destinationCorners: Corner[] = destinationFloor.structure.corners.map(corner => ({
+                                            id: corner.id,
+                                            position: new Vector3(corner.position.x, corner.position.y, corner.position.z)
+                                        }));
+                                        const destinationWalls: Wall[] = destinationFloor.structure.walls.map(wall => ({
+                                            id: wall.id,
+                                            start: {
+                                                id: wall.start.id,
+                                                position: new Vector3(wall.start.position.x, wall.start.position.y, wall.start.position.z)
+                                            },
+                                            end: {
+                                                id: wall.end.id,
+                                                position: new Vector3(wall.end.position.x, wall.end.position.y, wall.end.position.z)
+                                            }
+                                        }));
+                                        return {
+                                            corners: destinationCorners.map(corner => ({
+                                                x: corner.position.x,
+                                                z: corner.position.z
+                                            })),
+                                            walls: destinationWalls
+                                        };
+                                    })()
+                                    : null
+                            }
                             selectedElement={activeElementPlacement || activeStaircasePlacement
                                 ? null
                                 : selectedStructureElement}
@@ -3491,10 +3552,10 @@ export default function AdminStructuralEditor() {
                                     ? activeElementPlacement.source.id
                                     : null
                             }
-                            hiddenStaircaseId={
-                                staircasePointer &&
+                                            hiddenStaircaseId={
                                 activeStaircasePlacement?.kind === "staircase" &&
-                                activeStaircasePlacement.action === "move"
+                                (activeStaircasePlacement.action === "move" ||
+                                    activeStaircasePlacement.action === "duplicate")
                                     ? activeStaircasePlacement.source.id
                                     : null
                             }
@@ -3769,9 +3830,19 @@ export default function AdminStructuralEditor() {
                     </button>
                 </div>
             )}
+            {tool === "staircase" && staircasePanelMessage && (
+                <div
+                    className={`admin-staircase-status ${staircasePlacementError ? "error" : "valid"}`}
+                    role={staircasePlacementError ? "alert" : "status"}
+                    aria-live="polite"
+                >
+                    <strong>{staircasePlacementError ? "Check placement" : "Placement ready"}</strong>
+                    <span>{staircasePanelMessage}</span>
+                </div>
+            )}
             {status && !status.startsWith("Blueprint calibrated to") && (
                 <div
-                    className={`admin-editor-toast ${status.toLowerCase().includes("unable") || status.toLowerCase().includes("error") ? "error" : ""}`}
+                    className={`admin-editor-toast${statusClosing ? " closing" : ""} ${status.toLowerCase().includes("unable") || status.toLowerCase().includes("error") ? "error" : ""}`}
                     role="status"
                 >
                     <span>{status}</span>

@@ -60,7 +60,52 @@
 .admin-floorplan-corner-target:active { cursor: grabbing; }
 .admin-floorplan-cursor circle { fill: none; stroke: var(--fp-accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .admin-floorplan-cursor path { fill: none; stroke: var(--fp-accent); stroke-width: 1px; vector-effect: non-scaling-stroke; opacity: 0.7; }
-.admin-floorplan-area-label { pointer-events: none; }
+ .admin-floorplan-dimension-label-overlay,
+.admin-floorplan-area-label-overlay {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+.admin-floorplan-dimension-label {
+    position: absolute;
+    display: block;
+    transform: translate(-50%, -50%);
+    direction: ltr;
+    unicode-bidi: isolate;
+    writing-mode: horizontal-tb;
+    white-space: nowrap;
+    min-width: 24px;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    letter-spacing: 0;
+    text-align: center;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    pointer-events: none;
+}
+.admin-floorplan-area-label {
+    position: absolute;
+    display: block;
+    transform: translate(-50%, -50%);
+    direction: ltr;
+    unicode-bidi: isolate;
+    writing-mode: horizontal-tb;
+    white-space: nowrap;
+    color: #334155;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0;
+    text-align: center;
+    text-shadow: -1.5px 0 #fff, 1.5px 0 #fff, 0 -1.5px #fff, 0 1.5px #fff;
+    pointer-events: none;
+}
 .admin-floorplan-stair, .admin-floorplan-landing { cursor: pointer; }
 .admin-floorplan-issue-marker.is-focused circle { stroke: #fff; stroke-width: 0.03px; }
 .admin-floorplan-dimensions { font-variant-numeric: tabular-nums; }
@@ -79,12 +124,13 @@
     box-shadow: var(--fp-shadow);
 }
 
-/* ---------- Toolbar (top center) ---------- */
+/* ---------- View controls (middle-left) ---------- */
 .admin-floorplan-toolbar {
-    top: 12px;
-    left: 50%;
-    transform: translateX(-50%);
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
     display: flex;
+    flex-direction: column;
     align-items: center;
     gap: 2px;
     padding: 4px;
@@ -134,10 +180,10 @@
     color: var(--fp-warn);
 }
 
-/* ---------- Validation (top right) ---------- */
+/* ---------- Validation (bottom left) ---------- */
 .admin-floorplan-validation {
-    top: 12px;
-    right: 12px;
+    bottom: 16px;
+    left: 12px;
     width: 300px;
     max-width: calc(100% - 24px);
     border-radius: var(--fp-radius);

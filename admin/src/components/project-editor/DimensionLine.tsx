@@ -36,19 +36,10 @@ export default function DimensionLine({
     const tickHalf = 3.5;
     const tickX = -tangentY * tickHalf;
     const tickY = tangentX * tickHalf;
-    const labelPosition = dimension.labelPosition ?? 0.5;
-    const labelX = start.x + dx * labelPosition + offsetX;
-    const labelY = start.y + dy * labelPosition + offsetY;
-    const rawAngle = Math.atan2(dy, dx) * 180 / Math.PI;
-    const angle = rawAngle > 90 ? rawAngle - 180 : rawAngle < -90 ? rawAngle + 180 : rawAngle;
-    const labelWidth = Math.max(24, dimension.label.length * 11 * 0.58 + 12);
     const isPreview = dimension.tone === "preview" ||
         dimension.tone === "drawing" ||
         dimension.tone === "split";
     const color = isPreview ? "#111827" : "#64748b";
-    const pillFill = isPreview ? "#111827" : "#fff";
-    const pillStroke = isPreview ? "#111827" : "#94a3b8";
-    const textColor = isPreview ? "#fff" : "#1f2937";
 
     return (
         <g
@@ -101,31 +92,6 @@ export default function DimensionLine({
                 stroke={color}
                 strokeWidth={1}
             />
-            {dimension.visible && (
-                <g transform={`translate(${labelX} ${labelY}) rotate(${angle})`}>
-                    <rect
-                        x={-labelWidth / 2}
-                        y={-9}
-                        width={labelWidth}
-                        height={18}
-                        rx={4}
-                        fill={pillFill}
-                        fillOpacity={0.96}
-                        stroke={pillStroke}
-                        strokeOpacity={0.8}
-                    />
-                    <text
-                        x={0}
-                        y={3.5}
-                        textAnchor="middle"
-                        fontSize={11}
-                        fontWeight={600}
-                        fill={textColor}
-                    >
-                        {dimension.label}
-                    </text>
-                </g>
-            )}
         </g>
     );
 }

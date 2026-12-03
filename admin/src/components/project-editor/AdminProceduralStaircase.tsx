@@ -1,5 +1,4 @@
 import { useEffect, useMemo } from "react";
-import { Html } from "@react-three/drei";
 import type { ThreeEvent } from "@react-three/fiber";
 import { BoxGeometry, BufferGeometry, Quaternion, Vector3 } from "three";
 import {
@@ -13,7 +12,6 @@ interface ProceduralStaircaseProps {
     stair: ProceduralStaircaseData;
     preview?: boolean;
     valid?: boolean;
-    validationMessage?: string | null;
     onSelect?: () => void;
 }
 
@@ -25,7 +23,6 @@ export function AdminProceduralStaircase({
     stair,
     preview = false,
     valid = true,
-    validationMessage = null,
     onSelect
 }: ProceduralStaircaseProps) {
     const geometry = useMemo(() => {
@@ -80,29 +77,9 @@ export function AdminProceduralStaircase({
         postGeometry.dispose();
     }, [boxes, postGeometry, railings]);
 
-    if (!geometry) {
-        if (!preview) return null;
-        return (
-            <group position={[stair.position.x, stair.position.y, stair.position.z]}>
-                <Html
-                    position={[0, stair.totalRise + 0.2, 0]}
-                    center
-                    distanceFactor={10}
-                    style={{
-                        padding: "3px 6px",
-                        borderRadius: 4,
-                        background: "#b91c1c",
-                        color: "#fff",
-                        fontSize: 11,
-                        maxWidth: 260,
-                        pointerEvents: "none"
-                    }}
-                >
-                    Invalid · {stair.shape} · {validationMessage ?? "The staircase dimensions are invalid."}
-                </Html>
-            </group>
-        );
-    }
+    if (!geometry) return preview ? (
+        <group position={[stair.position.x, stair.position.y, stair.position.z]} />
+    ) : null;
 
     const handleClick = (event: ThreeEvent<MouseEvent>) => {
         if (!onSelect) return;
@@ -178,29 +155,6 @@ export function AdminProceduralStaircase({
                     ))}
                 </group>
             ))}
-            {preview && (
-                <Html
-                    position={[geometry.run / 2, stair.totalRise + 0.2, 0]}
-                    center
-                    distanceFactor={10}
-                    style={{
-                        padding: "3px 6px",
-                        borderRadius: 4,
-                        background: valid ? "#15803d" : "#b91c1c",
-                        color: "#fff",
-                        fontSize: 11,
-                        maxWidth: 260,
-                        whiteSpace: "normal",
-                        textAlign: "center",
-                        pointerEvents: "none"
-                    }}
-                >
-                    {valid ? "Valid" : "Invalid"} · {geometry.shape} · run {geometry.run.toFixed(2)} m
-                    {" · "}width {geometry.width.toFixed(2)} m
-                    {" · "}{stair.riserCount} risers
-                    {!valid && validationMessage && <><br />{validationMessage}</>}
-                </Html>
-            )}
         </group>
     );
 }

@@ -2,16 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent, MouseEvent, PointerEvent, WheelEvent } from "react";
 import {
     ChevronDown,
-    Footprints,
     Maximize2,
-    MousePointer2,
-    PenLine,
-    Scissors,
-    Square,
     ZoomIn,
     ZoomOut
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { Vector3 } from "three";
 import type { Region } from "@/components/project-loader/engine/regions/Polygon";
 import { pointInPolygon } from "@/components/project-loader/engine/regions/Polygon";
@@ -78,6 +72,7 @@ import {
     getDraftGridBounds,
     screenToleranceInWorld,
     screenToWorld,
+    worldToScreen,
     zoomViewportAtPoint
 } from "./floorPlanViewport";
 import type { FloorPlanViewport } from "./floorPlanViewport";
@@ -196,19 +191,6 @@ export interface StaircasePreviewFeedback {
 }
 
 const INITIAL_VIEWPORT: FloorPlanViewport = { x: 0, z: 0, scale: 64 };
-const TOOLS = [
-    { id: "select", label: "Select", shortcut: "V", icon: MousePointer2 },
-    { id: "wall", label: "Wall", shortcut: "W", icon: PenLine },
-    { id: "split", label: "Split", shortcut: "X", icon: Scissors },
-    { id: "room", label: "Room", shortcut: "R", icon: Square },
-    { id: "staircase", label: "Stairs", shortcut: "S", icon: Footprints }
-] satisfies ReadonlyArray<{
-    id: AdminStructuralTool;
-    label: string;
-    shortcut: string;
-    icon: LucideIcon;
-}>;
-
 const FALLBACK_DEFAULT_FLOOR: Material = {
     id: DEFAULT_FLOOR_MATERIAL_ID,
     name: "Terrazo Tiles",
@@ -1557,15 +1539,19 @@ export default function AdminFloorPlan2D({
             !event.ctrlKey &&
             !event.metaKey &&
             !event.altKey &&
-            !event.repeat &&
-            TOOLS.some(item => item.shortcut.toLowerCase() === event.key.toLowerCase())
+            !event.repeat
         ) {
-            const shortcutTool = TOOLS.find(item =>
-                item.shortcut.toLowerCase() === event.key.toLowerCase()
-            );
+            const shortcutTools: Record<string, AdminStructuralTool> = {
+                v: "select",
+                w: "wall",
+                x: "split",
+                r: "room",
+                s: "staircase"
+            };
+            const shortcutTool = shortcutTools[event.key.toLowerCase()];
             if (shortcutTool) {
                 event.preventDefault();
-                onToolChange(shortcutTool.id);
+                onToolChange(shortcutTool);
             }
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
             event.preventDefault();
@@ -1855,28 +1841,6 @@ export default function AdminFloorPlan2D({
                                         pointerEvents="none"
                                     />
                                 )}
-                                {surface.labelPoint && canShowRoomAreaLabel(
-                                    Math.abs(surface.region.area),
-                                    surface.labelPoint.clearance,
-                                    viewport.scale
-                                ) && (
-                                        <g
-                                            className="admin-floorplan-area-label"
-                                            transform={`translate(${surface.labelPoint.x} ${surface.labelPoint.z}) scale(1 -1)`}
-                                        >
-                                            <text
-                                                textAnchor="middle"
-                                                fontSize={12 / viewport.scale}
-                                                fontWeight="600"
-                                                fill="#334155"
-                                                stroke="#fff"
-                                                strokeWidth={3 / viewport.scale}
-                                                paintOrder="stroke"
-                                            >
-                                                {surface.areaLabel}
-                                            </text>
-                                        </g>
-                                    )}
                             </g>
                         );
                     })}
@@ -2151,14 +2115,6 @@ export default function AdminFloorPlan2D({
                                 strokeDasharray={`${0.08} ${0.06}`}
                                 pointerEvents="none"
                             />
-                            <g
-                                transform={`translate(${(pendingRoomStart.x + previewPoint.x) / 2} ${(pendingRoomStart.z + previewPoint.z) / 2}) scale(1 -1)`}
-                                pointerEvents="none"
-                            >
-                                <text textAnchor="middle" fontSize={12 / viewport.scale} fill="#126c9f" fontWeight="600">
-                                    {Math.abs(pendingRoomStart.x - previewPoint.x).toFixed(2)} × {Math.abs(pendingRoomStart.z - previewPoint.z).toFixed(2)} m
-                                </text>
-                            </g>
                         </>
                     )}
                     {previewStairParts && previewStairParts.footprints.map(footprint => (
@@ -2275,30 +2231,115 @@ export default function AdminFloorPlan2D({
                 </g>
             </svg>
 
-            <div className="admin-floorplan-toolbar" role="toolbar" aria-label="2D drafting tools">
-                {TOOLS.map(item => (
-                    <button
-                        key={item.id}
-                        type="button"
-                        className={`admin-floorplan-tool${tool === item.id ? " active" : ""}`}
-                        disabled={readOnly}
-                        onClick={() => {
-                            setPendingWallStart(null);
-                            setWallChainStart(null);
-                            setPendingRoomStart(null);
-                            setPendingStairStart(null);
-                            setPreviewPoint(null);
-                            setSnapGuides(null);
-                            onToolChange(item.id);
-                        }}
-                        title={`${item.label} tool (${item.shortcut})`}
-                        aria-label={`${item.label} tool`}
-                        aria-pressed={tool === item.id}
-                    >
-                        <item.icon size={16} aria-hidden="true" />
-                    </button>
-                ))}
-                <span className="admin-floorplan-toolbar-divider" aria-hidden="true" />
+            <div className="admin-floorplan-dimension-label-overlay" aria-hidden="true">
+                {tool === "room" && pendingRoomStart && previewPoint && (() => {
+                    const minX = Math.min(pendingRoomStart.x, previewPoint.x);
+                    const maxX = Math.max(pendingRoomStart.x, previewPoint.x);
+                    const minZ = Math.min(pendingRoomStart.z, previewPoint.z);
+                    const maxZ = Math.max(pendingRoomStart.z, previewPoint.z);
+                    const roomWidth = maxX - minX;
+                    const roomLength = maxZ - minZ;
+                    const widthPosition = worldToScreen(
+                        { x: (minX + maxX) / 2, z: maxZ },
+                        viewport,
+                        width,
+                        height
+                    );
+                    const lengthPosition = worldToScreen(
+                        { x: maxX, z: (minZ + maxZ) / 2 },
+                        viewport,
+                        width,
+                        height
+                    );
+                    return (
+                        <>
+                            <span
+                                className="admin-floorplan-dimension-label"
+                                style={{
+                                    left: `${widthPosition.x}px`,
+                                    top: `${widthPosition.y - 14}px`,
+                                    background: "#111827",
+                                    borderColor: "#111827",
+                                    color: "#fff"
+                                }}
+                            >
+                                {roomWidth.toFixed(2)} m
+                            </span>
+                            <span
+                                className="admin-floorplan-dimension-label"
+                                style={{
+                                    left: `${lengthPosition.x + 14}px`,
+                                    top: `${lengthPosition.y}px`,
+                                    background: "#111827",
+                                    borderColor: "#111827",
+                                    color: "#fff"
+                                }}
+                            >
+                                {roomLength.toFixed(2)} m
+                            </span>
+                        </>
+                    );
+                })()}
+                {placedDimensions.map(dimension => {
+                    if (!dimension.visible) return null;
+                    const start = worldToScreen(dimension.start, viewport, width, height);
+                    const end = worldToScreen(dimension.end, viewport, width, height);
+                    const dx = end.x - start.x;
+                    const dy = end.y - start.y;
+                    const lineLength = Math.hypot(dx, dy);
+                    if (lineLength <= 0) return null;
+                    const normalLength = Math.hypot(dimension.normal.x, dimension.normal.z);
+                    const normalX = normalLength > 0 ? dimension.normal.x / normalLength : 0;
+                    const normalY = normalLength > 0 ? -dimension.normal.z / normalLength : -1;
+                    const offset = dimension.offsetPx + dimension.collisionOffsetPx;
+                    const labelPosition = dimension.labelPosition ?? 0.5;
+                    const labelX = start.x + dx * labelPosition + normalX * offset;
+                    const labelY = start.y + dy * labelPosition + normalY * offset;
+                    const isPreview = dimension.tone === "preview" ||
+                        dimension.tone === "drawing" ||
+                        dimension.tone === "split";
+                    return (
+                        <span
+                            key={dimension.id}
+                            className="admin-floorplan-dimension-label"
+                            style={{
+                                left: `${labelX}px`,
+                                top: `${labelY}px`,
+                                background: isPreview ? "#111827" : "#fff",
+                                borderColor: isPreview ? "#111827" : "#94a3b8",
+                                color: isPreview ? "#fff" : "#1f2937"
+                            }}
+                        >
+                            {dimension.label}
+                        </span>
+                    );
+                })}
+            </div>
+
+            <div className="admin-floorplan-area-label-overlay" aria-hidden="true">
+                {floorSurfaceAppearances.map(surface => {
+                    if (!surface.labelPoint || !canShowRoomAreaLabel(
+                        Math.abs(surface.region.area),
+                        surface.labelPoint.clearance,
+                        viewport.scale
+                    )) return null;
+                    const labelPosition = worldToScreen(surface.labelPoint, viewport, width, height);
+                    return (
+                        <span
+                            key={surface.region.id}
+                            className="admin-floorplan-area-label"
+                            style={{
+                                left: `${labelPosition.x}px`,
+                                top: `${labelPosition.y}px`
+                            }}
+                        >
+                            {surface.areaLabel}
+                        </span>
+                    );
+                })}
+            </div>
+
+            <div className="admin-floorplan-toolbar" role="toolbar" aria-label="2D view controls">
                 <button type="button" onClick={fitToContent} title="Fit plan to view (F)" aria-label="Fit plan to view">
                     <Maximize2 size={16} aria-hidden="true" />
                 </button>
@@ -2331,6 +2372,7 @@ export default function AdminFloorPlan2D({
                 </div>
             )}
 
+            {activeFloorIssues.some(issue => issue.severity === "error") && (
             <aside
                 className={`admin-floorplan-validation${validationExpanded ? " is-expanded" : ""}`}
                 aria-label="Structural validation"
@@ -2380,6 +2422,7 @@ export default function AdminFloorPlan2D({
                     ))}
                 </div>
             </aside>
+            )}
 
             {selectedWall && (
                 <div className="admin-floorplan-properties">
