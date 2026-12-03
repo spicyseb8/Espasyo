@@ -1117,7 +1117,8 @@ export default function AdminStructuralEditor() {
         valid: boolean;
         validationMessage: string | null;
     } | null =
-        structure && stairCandidate &&         activeStaircasePlacement?.kind !== "landing" &&
+        structure && stairCandidate &&
+        activeStaircasePlacement?.kind !== "landing" &&
         (tool === "staircase" || activeStaircasePlacement?.kind === "staircase")
             ? {
                 stair: {
@@ -1147,7 +1148,7 @@ export default function AdminStructuralEditor() {
                 stairCandidate.position,
                 staircaseDimensionsForPlacement.width,
                 staircaseFootprintPreview?.length ??
-                    (                    getStaircaseFootprintRun(staircaseDimensionsForPlacement)),
+                    getStaircaseFootprintRun(staircaseDimensionsForPlacement),
                 stairCandidate.rotationY
             ),
             valid: !staircasePlacementError
@@ -2818,15 +2819,6 @@ export default function AdminStructuralEditor() {
         setStatus("Layout confirmed. The 3D structural editor is now available.");
     };
 
-    const updateWallHeight = (height: number) => {
-        if (!structure || structure.layoutConfirmed || !validPositiveNumber(height)) return;
-        commit({
-            ...structure,
-            wallHeight: height,
-            stairs: structure.stairs.map(stair => ({ ...stair, totalRise: height }))
-        });
-    };
-
     const updateWallThickness = (wallThickness: number) => {
         if (!structure || structure.layoutConfirmed || !validPositiveNumber(wallThickness)) return;
         commit({ ...structure, wallThickness });
@@ -3712,12 +3704,13 @@ export default function AdminStructuralEditor() {
                     onCalibrationCancel={cancelCalibration}
                     onCalibrationLengthChange={setActualBlueprintLength}
                     onCalibrationApply={applyCalibration}
-                    onWallHeightChange={updateWallHeight}
                     onWallThicknessChange={updateWallThickness}
                     onShowWallMeasurementsChange={setShowWallMeasurements}
                     onConfirmLayout={confirmLayout}
-                    renderBuildLibrary={closeLibrary => (
+                    renderBuildLibrary={(category, closeLibrary) => (
                         <AdminBuildPanel
+                            key={category}
+                            category={category}
                             structure={structure}
                             readOnly={isReadOnly}
                             doors={doors}

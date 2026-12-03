@@ -17,6 +17,8 @@ export interface Point3 {
     z: number;
 }
 
+export type StructureGeometryIdFactory = (key: string) => string;
+
 export type WallMovementAxis = "x" | "z" | null;
 
 export interface WallSegment {
@@ -900,7 +902,10 @@ export interface NormalizeStructureResult {
     reassignedElements: { doors: StructureElement[]; windows: StructureElement[] };
 }
 
-export function normalizeStructure(structure: ManagedStructure): NormalizeStructureResult {
+export function normalizeStructure(
+    structure: ManagedStructure,
+    additionalProtectedWallIds: ReadonlySet<string> = new Set()
+): NormalizeStructureResult {
     let corners = [...structure.corners];
     let walls = removeDuplicateWalls(structure.walls);
     const doors = structure.doors.map(element => ({ ...element }));
@@ -909,6 +914,7 @@ export function normalizeStructure(structure: ManagedStructure): NormalizeStruct
     // Existing elements retain their wall when host wall IDs survive normalization.
     // Split walls are handled separately by placeWall and preserve stable host IDs for existing elements.
     const protectedWallIds = new Set([
+        ...additionalProtectedWallIds,
         ...doors.map(element => element.wallId),
         ...windows.map(element => element.wallId),
         ...(structure.openings ?? []).map(element => element.wallId),
@@ -1014,104 +1020,573 @@ export function moveStructureWall(
     return moveStructureWalls(structure, [wallId], delta);
 }
 
-export function moveStructureWallAnchored(
+export type WallEndpointSide = "start" | "end";
+
+export function getWallsAtStructureCorner(
+    structure: Pick<ManagedStructure, "walls">,
+    cornerId: string
+): StructureWall[] {
+    return structure.walls.filter(wall =>
+        wall.start.id === cornerId || wall.end.id === cornerId
+    );
+}
+
+export function projectWallEndpointPosition(
+    wall: StructureWall,
+    endpoint: WallEndpointSide,
+    requestedPosition: Point3
+): Point3 | null {
+    const moving = endpoint === "start" ? wall.start : wall.end;
+    const fixed = endpoint === "start" ? wall.end : wall.start;
+    const dx = moving.position.x - fixed.position.x;
+    const dz = moving.position.z - fixed.position.z;
+    const length = Math.hypot(dx, dz);
+    if (
+        length <= 0.001 ||
+        !Number.isFinite(requestedPosition.x) ||
+        !Number.isFinite(requestedPosition.z)
+    ) return null;
+
+    const direction = { x: dx / length, z: dz / length };
+    const requestedDistance =
+        (requestedPosition.x - fixed.position.x) * direction.x +
+        (requestedPosition.z - fixed.position.z) * direction.z;
+    if (!Number.isFinite(requestedDistance) || requestedDistance <= 0.001) return null;
+
+    return {
+        x: fixed.position.x + direction.x * requestedDistance,
+        y: moving.position.y,
+        z: fixed.position.z + direction.z * requestedDistance
+    };
+}
+
+export function moveStructureWallEndpoint(
     structure: ManagedStructure,
     wallId: string,
-    delta: { x: number; z: number }
+    endpoint: WallEndpointSide,
+    requestedPosition: Point3,
+    idFactory: StructureGeometryIdFactory = () => crypto.randomUUID()
 ): ManagedStructure {
     const wall = structure.walls.find(item => item.id === wallId);
     if (!wall) return structure;
+    const movedPosition = projectWallEndpointPosition(wall, endpoint, requestedPosition);
+    if (!movedPosition) return structure;
 
+    const oldMoving = endpoint === "start" ? wall.start.position : wall.end.position;
+    if (distance(oldMoving, movedPosition) <= 0.001) return structure;
+
+    const movedCorner: StructureCorner = {
+        id: idFactory(`endpoint-move:${wallId}:${endpoint}:corner`),
+        position: movedPosition
+    };
+    const movingCorner = endpoint === "start" ? wall.start : wall.end;
+    const fixedCorner = endpoint === "start" ? wall.end : wall.start;
+    const directionLength = Math.hypot(
+        movingCorner.position.x - fixedCorner.position.x,
+        movingCorner.position.z - fixedCorner.position.z
+    );
+    const direction = {
+        x: (movingCorner.position.x - fixedCorner.position.x) / directionLength,
+        z: (movingCorner.position.z - fixedCorner.position.z) / directionLength
+    };
+    const endpointShift =
+        (movedPosition.x - oldMoving.x) * direction.x +
+        (movedPosition.z - oldMoving.z) * direction.z;
+    const plans: Array<{
+        wall: StructureWall;
+        start: StructureCorner;
+        end: StructureCorner;
+    }> = [{
+        wall,
+        start: endpoint === "start" ? movedCorner : wall.start,
+        end: endpoint === "end" ? movedCorner : wall.end
+    }];
+    const attachedCollinear = getWallsAtStructureCorner(structure, movingCorner.id)
+        .filter(attached =>
+            attached.id !== wallId &&
+            classifyWallAttachment(wall, attached) === "collinear"
+        );
+    let continuedAlongAxis = false;
+    for (const attached of attachedCollinear) {
+        const far = attached.start.id === movingCorner.id ? attached.end : attached.start;
+        const farOffset = {
+            x: far.position.x - movingCorner.position.x,
+            z: far.position.z - movingCorner.position.z
+        };
+        const farDistance = farOffset.x * direction.x + farOffset.z * direction.z;
+        if (farDistance <= 0.001) continue;
+        if (continuedAlongAxis || farDistance - endpointShift <= 0.001) return structure;
+        continuedAlongAxis = true;
+        plans.push({
+            wall: attached,
+            start: attached.start.id === movingCorner.id ? movedCorner : attached.start,
+            end: attached.end.id === movingCorner.id ? movedCorner : attached.end
+        });
+    }
+
+    const changedWallIds = new Set(plans.map(plan => plan.wall.id));
+    const candidate: ManagedStructure = {
+        ...structure,
+        walls: structure.walls.filter(item => !changedWallIds.has(item.id)),
+        doors: structure.doors.filter(item => !changedWallIds.has(item.wallId)),
+        windows: structure.windows.filter(item => !changedWallIds.has(item.wallId)),
+        openings: structure.openings.filter(item => !changedWallIds.has(item.wallId))
+    };
+    const changedSourceById = new Map<string, StructureWall>(
+        plans.map(plan => [plan.wall.id, plan.wall])
+    );
+    let next = candidate;
+    for (let planIndex = 0; planIndex < plans.length; planIndex += 1) {
+        const plan = plans[planIndex];
+        next = addWallSegmentToStructure(next, plan.start, plan.end, key => {
+            if (key === "inserted-wall:0") {
+                changedWallIds.add(plan.wall.id);
+                return plan.wall.id;
+            }
+            const id = idFactory(
+                `endpoint-move:${wallId}:${endpoint}:plan:${planIndex}:${key}`
+            );
+            if (key.startsWith("inserted-wall:")) {
+                changedWallIds.add(id);
+                changedSourceById.set(id, plan.wall);
+            } else if (key.startsWith("split-wall:")) {
+                for (const [changedId, sourceWall] of changedSourceById) {
+                    if (key.startsWith(`split-wall:${changedId}:`)) {
+                        changedWallIds.add(id);
+                        changedSourceById.set(id, sourceWall);
+                        break;
+                    }
+                }
+            }
+            return id;
+        }, changedWallIds);
+    }
+
+    const walls = next.walls.map(item => {
+        const sourceWall = changedSourceById.get(item.id);
+        return sourceWall ? { ...sourceWall, ...item } : item;
+    });
+    for (const plan of plans) {
+        const plannedWalls = walls.filter(item =>
+            changedSourceById.get(item.id) === plan.wall
+        );
+        const expectedLength = distance(plan.start.position, plan.end.position);
+        const actualLength = plannedWalls.reduce((total, item) => total + wallLength(item), 0);
+        if (
+            plannedWalls.length === 0 ||
+            Math.abs(actualLength - expectedLength) > 0.001
+        ) return structure;
+    }
+
+    const planByWallId = new Map(plans.map(plan => [plan.wall.id, plan]));
+    const moveHostedElements = <T extends { wallId: string; position: Point3 }>(
+        elements: T[]
+    ): T[] | null => {
+        const moved: T[] = [];
+        for (const element of elements) {
+            const plan = planByWallId.get(element.wallId);
+            if (!plan) continue;
+            const dx = plan.wall.end.position.x - plan.wall.start.position.x;
+            const dz = plan.wall.end.position.z - plan.wall.start.position.z;
+            const lengthSquared = dx * dx + dz * dz;
+            if (lengthSquared <= 0.000001) return null;
+            const parameter = Math.max(0, Math.min(1, (
+                (element.position.x - plan.wall.start.position.x) * dx +
+                (element.position.z - plan.wall.start.position.z) * dz
+            ) / lengthSquared));
+            const position = {
+                ...element.position,
+                x: plan.start.position.x +
+                    (plan.end.position.x - plan.start.position.x) * parameter,
+                z: plan.start.position.z +
+                    (plan.end.position.z - plan.start.position.z) * parameter
+            };
+            const host = walls.find(item =>
+                changedSourceById.get(item.id) === plan.wall &&
+                pointOnSegment2D(position, item.start.position, item.end.position)
+            );
+            if (!host) return null;
+            moved.push({ ...element, wallId: host.id, position });
+        }
+        return moved;
+    };
+    const doors = moveHostedElements(structure.doors);
+    const windows = moveHostedElements(structure.windows);
+    const openings = moveHostedElements(structure.openings);
+    if (!doors || !windows || !openings) return structure;
+
+    const wallFinishes = { ...next.wallFinishes };
+    for (const movedWall of walls) {
+        const sourceWall = changedSourceById.get(movedWall.id);
+        const finish = sourceWall && structure.wallFinishes[sourceWall.id];
+        if (finish) {
+            wallFinishes[movedWall.id] = { ...finish };
+        }
+    }
+
+    return {
+        ...next,
+        walls,
+        wallFinishes,
+        doors: [...next.doors, ...doors],
+        windows: [...next.windows, ...windows],
+        openings: [...next.openings, ...openings]
+    };
+}
+
+export type WallAttachmentKind = "collinear" | "perpendicular" | "diagonal";
+
+const DEFAULT_WALL_ANGULAR_TOLERANCE = Math.PI / 36;
+
+export function classifyWallAttachment(
+    selectedWall: StructureWall,
+    attachedWall: StructureWall,
+    angularTolerance = DEFAULT_WALL_ANGULAR_TOLERANCE
+): WallAttachmentKind {
+    if (
+        !Number.isFinite(angularTolerance) ||
+        angularTolerance < 0 ||
+        angularTolerance >= Math.PI / 4
+    ) {
+        throw new RangeError("Wall angular tolerance must be between 0 and 45 degrees.");
+    }
+
+    const selectedX = selectedWall.end.position.x - selectedWall.start.position.x;
+    const selectedZ = selectedWall.end.position.z - selectedWall.start.position.z;
+    const attachedX = attachedWall.end.position.x - attachedWall.start.position.x;
+    const attachedZ = attachedWall.end.position.z - attachedWall.start.position.z;
+    const selectedLength = Math.hypot(selectedX, selectedZ);
+    const attachedLength = Math.hypot(attachedX, attachedZ);
+    if (selectedLength <= 0.001 || attachedLength <= 0.001) return "diagonal";
+
+    const dot = Math.abs(
+        (selectedX * attachedX + selectedZ * attachedZ) /
+        (selectedLength * attachedLength)
+    );
+    const cross = Math.abs(
+        (selectedX * attachedZ - selectedZ * attachedX) /
+        (selectedLength * attachedLength)
+    );
+    const angularThreshold = Math.sin(angularTolerance);
+    if (cross <= angularThreshold) return "collinear";
+    if (dot <= angularThreshold) return "perpendicular";
+    return "diagonal";
+}
+
+function intersectTranslatedWallWithAnchor(
+    wall: StructureWall,
+    endpoint: StructureWall["start"],
+    attachedWall: StructureWall,
+    delta: { x: number; z: number }
+): { x: number; z: number } | null {
     const direction = {
         x: wall.end.position.x - wall.start.position.x,
         z: wall.end.position.z - wall.start.position.z
     };
-    const directionLength = Math.hypot(direction.x, direction.z);
+    const translatedStart = {
+        x: wall.start.position.x + delta.x,
+        z: wall.start.position.z + delta.z
+    };
+    const far = attachedWall.start.id === endpoint.id
+        ? attachedWall.end.position
+        : attachedWall.start.position;
+    const anchorDirection = {
+        x: far.x - endpoint.position.x,
+        z: far.z - endpoint.position.z
+    };
+    const denominator =
+        direction.x * anchorDirection.z -
+        direction.z * anchorDirection.x;
+    if (Math.abs(denominator) <= 0.000001) return null;
+
+    const offset = {
+        x: endpoint.position.x - translatedStart.x,
+        z: endpoint.position.z - translatedStart.z
+    };
+    const parameter = (
+        offset.x * anchorDirection.z -
+        offset.z * anchorDirection.x
+    ) / denominator;
+    const rawX = translatedStart.x + parameter * direction.x;
+    const rawZ = translatedStart.z + parameter * direction.z;
+    const intersection = {
+        x: Math.abs(rawX) < 1e-12 ? 0 : rawX,
+        z: Math.abs(rawZ) < 1e-12 ? 0 : rawZ
+    };
+    return Number.isFinite(intersection.x) && Number.isFinite(intersection.z)
+        ? intersection
+        : null;
+}
+
+function getConnectedLineExtent(
+    walls: StructureWall[],
+    near: StructureCorner,
+    far: StructureCorner
+): {
+    direction: { x: number; z: number };
+    min: number;
+    max: number;
+    minCorner: StructureCorner;
+    maxCorner: StructureCorner;
+} | null {
+    const dx = far.position.x - near.position.x;
+    const dz = far.position.z - near.position.z;
+    const length = Math.hypot(dx, dz);
+    if (length <= 0.001) return null;
+    const direction = { x: dx / length, z: dz / length };
+    let min = 0;
+    let max = length;
+    let minCorner = near;
+    let maxCorner = far;
+    let expanded = true;
+
+    while (expanded) {
+        expanded = false;
+        for (const wall of walls) {
+            const endpoints = [wall.start, wall.end];
+            const projections = endpoints.map(endpoint => {
+                const offset = {
+                    x: endpoint.position.x - near.position.x,
+                    z: endpoint.position.z - near.position.z
+                };
+                return {
+                    corner: endpoint,
+                    distance: Math.abs(
+                        direction.x * offset.z - direction.z * offset.x
+                    ),
+                    projection: offset.x * direction.x + offset.z * direction.z
+                };
+            });
+            if (projections.some(point => point.distance > 0.001)) continue;
+
+            const first = projections[0];
+            const second = projections[1];
+            const low = first.projection <= second.projection ? first : second;
+            const high = first.projection <= second.projection ? second : first;
+            if (high.projection < min - 0.001 || low.projection > max + 0.001) continue;
+            if (low.projection < min - 0.001) {
+                min = low.projection;
+                minCorner = low.corner;
+                expanded = true;
+            }
+            if (high.projection > max + 0.001) {
+                max = high.projection;
+                maxCorner = high.corner;
+                expanded = true;
+            }
+        }
+    }
+
+    return { direction, min, max, minCorner, maxCorner };
+}
+
+export function moveStructureWallAnchored(
+    structure: ManagedStructure,
+    wallId: string,
+    delta: { x: number; z: number },
+    idFactory: StructureGeometryIdFactory = () => crypto.randomUUID()
+): ManagedStructure {
+    const wall = structure.walls.find(item => item.id === wallId);
+    if (!wall) return structure;
+
     if (
-        directionLength <= 0.001 ||
+        wallLength(wall) <= 0.001 ||
         !Number.isFinite(delta.x) ||
         !Number.isFinite(delta.z)
     ) return structure;
 
-    const movedCorners = new Map<string, { x: number; z: number }>();
-    for (const endpoint of [wall.start, wall.end]) {
-        const anchors = structure.walls
-            .filter(candidate =>
-                candidate.id !== wall.id &&
-                (candidate.start.id === endpoint.id || candidate.end.id === endpoint.id)
-            )
-            .map(candidate => {
-                const far = candidate.start.id === endpoint.id
-                    ? candidate.end.position
-                    : candidate.start.position;
-                const anchorDirection = {
-                    x: far.x - endpoint.position.x,
-                    z: far.z - endpoint.position.z
-                };
-                const anchorLength = Math.hypot(anchorDirection.x, anchorDirection.z);
-                return {
-                    id: candidate.id,
-                    direction: anchorDirection,
-                    length: anchorLength,
-                    crossingStrength: anchorLength > 0
-                        ? Math.abs(
-                            direction.x * anchorDirection.z -
-                            direction.z * anchorDirection.x
-                        ) / (directionLength * anchorLength)
-                        : 0
-                };
-            })
-            .filter(anchor => anchor.length > 0.001)
-            .sort((first, second) =>
-                second.crossingStrength - first.crossingStrength ||
-                first.id.localeCompare(second.id)
-            );
+    const movedStart: StructureCorner = {
+        id: idFactory(`move:${wallId}:endpoint:start`),
+        position: {
+            ...wall.start.position,
+            x: wall.start.position.x + delta.x,
+            z: wall.start.position.z + delta.z
+        }
+    };
+    const movedEnd: StructureCorner = {
+        id: idFactory(`move:${wallId}:endpoint:end`),
+        position: {
+            ...wall.end.position,
+            x: wall.end.position.x + delta.x,
+            z: wall.end.position.z + delta.z
+        }
+    };
+    let candidate: ManagedStructure = {
+        ...structure,
+        walls: structure.walls.filter(item => item.id !== wallId),
+        doors: structure.doors.filter(item => item.wallId !== wallId),
+        windows: structure.windows.filter(item => item.wallId !== wallId),
+        openings: structure.openings.filter(item => item.wallId !== wallId)
+    };
 
-        let nextPosition = {
-            x: endpoint.position.x + delta.x,
-            z: endpoint.position.z + delta.z
-        };
-        const anchor = anchors[0];
-        if (anchor) {
-            const translatedStart = {
-                x: wall.start.position.x + delta.x,
-                z: wall.start.position.z + delta.z
+    for (const endpoint of [wall.start, wall.end]) {
+        const endpointAttachments = structure.walls.filter(attached =>
+            attached.id !== wallId &&
+            (
+                attached.start.id === endpoint.id ||
+                attached.end.id === endpoint.id
+            )
+        );
+        for (const attachedWall of endpointAttachments) {
+            if (
+                classifyWallAttachment(wall, attachedWall) === "collinear"
+            ) continue;
+
+            const intersection = intersectTranslatedWallWithAnchor(
+                wall,
+                endpoint,
+                attachedWall,
+                delta
+            );
+            if (!intersection || !pointOnSegment2D(
+                { ...intersection, y: endpoint.position.y },
+                movedStart.position,
+                movedEnd.position
+            )) continue;
+
+            const near = attachedWall.start.id === endpoint.id
+                ? attachedWall.start
+                : attachedWall.end;
+            const far = attachedWall.start.id === endpoint.id
+                ? attachedWall.end
+                : attachedWall.start;
+            const extent = getConnectedLineExtent(candidate.walls, near, far);
+            if (!extent) return structure;
+            const offset = {
+                x: intersection.x - near.position.x,
+                z: intersection.z - near.position.z
             };
-            const denominator =
-                direction.x * anchor.direction.z -
-                direction.z * anchor.direction.x;
-            if (Math.abs(denominator) > 0.000001) {
-                const anchorOffset = {
-                    x: endpoint.position.x - translatedStart.x,
-                    z: endpoint.position.z - translatedStart.z
-                };
-                const parameter = (
-                    anchorOffset.x * anchor.direction.z -
-                    anchorOffset.z * anchor.direction.x
-                ) / denominator;
-                const intersection = {
-                    x: translatedStart.x + parameter * direction.x,
-                    z: translatedStart.z + parameter * direction.z
-                };
-                if (Number.isFinite(intersection.x) && Number.isFinite(intersection.z)) {
-                    nextPosition = intersection;
-                } else {
-                    nextPosition = { ...endpoint.position };
+            const parameter = offset.x * extent.direction.x +
+                offset.z * extent.direction.z;
+            let extensionStart: StructureCorner | null = null;
+            let extensionSide = "";
+            if (parameter < extent.min - 0.001) {
+                extensionStart = extent.minCorner;
+                extensionSide = "before";
+            } else if (parameter > extent.max + 0.001) {
+                extensionStart = extent.maxCorner;
+                extensionSide = "after";
+            }
+            if (!extensionStart) continue;
+
+            const extensionEnd: StructureCorner = {
+                id: idFactory(
+                    `move:${wallId}:extension:${attachedWall.id}:${extensionSide}:endpoint`
+                ),
+                position: {
+                    x: intersection.x,
+                    y: endpoint.position.y,
+                    z: intersection.z
                 }
+            };
+            if (distance(extensionStart.position, extensionEnd.position) <= 0.001) continue;
+
+            const insertedIds = new Set<string>();
+            const next = addWallSegmentToStructure(
+                candidate,
+                extensionStart,
+                extensionEnd,
+                key => {
+                    const id = idFactory(
+                        `move:${wallId}:extension:${attachedWall.id}:${extensionSide}:${key}`
+                    );
+                    if (key.startsWith("inserted-wall:")) insertedIds.add(id);
+                    return id;
+                }
+            );
+            const inheritedFinish = structure.wallFinishes[attachedWall.id];
+            if (inheritedFinish) {
+                const wallFinishes = { ...next.wallFinishes };
+                for (const id of insertedIds) {
+                    if (next.walls.some(item => item.id === id)) {
+                        wallFinishes[id] = { ...inheritedFinish };
+                    }
+                }
+                candidate = { ...next, wallFinishes };
             } else {
-                nextPosition = { ...endpoint.position };
+                candidate = next;
             }
         }
-        movedCorners.set(endpoint.id, {
-            x: nextPosition.x - endpoint.position.x,
-            z: nextPosition.z - endpoint.position.z
-        });
     }
 
-    if ([...movedCorners.values()].every(move =>
-        Math.hypot(move.x, move.z) <= 0.000001
-    )) return structure;
-    return moveStructureCorners(structure, movedCorners);
+    const movedWallIds = new Set<string>();
+    candidate = addWallSegmentToStructure(candidate, movedStart, movedEnd, key => {
+        if (key === "inserted-wall:0") {
+            movedWallIds.add(wallId);
+            return wallId;
+        }
+        const id = idFactory(`move:${wallId}:${key}`);
+        if (key.startsWith("inserted-wall:")) movedWallIds.add(id);
+        return id;
+    });
+
+    const movedWalls = candidate.walls.filter(item => movedWallIds.has(item.id));
+    const movedLength = movedWalls.reduce((total, item) => total + wallLength(item), 0);
+    if (
+        movedWalls.length === 0 ||
+        Math.abs(movedLength - wallLength(wall)) > 0.001
+    ) return structure;
+
+    const connectedMovedEndpoints = new Set(
+        movedWalls.flatMap(item => [item.start.id, item.end.id])
+    );
+    for (const endpoint of [wall.start, wall.end]) {
+        const hadAttachments = structure.walls.some(attached =>
+            attached.id !== wallId &&
+            (attached.start.id === endpoint.id || attached.end.id === endpoint.id)
+        );
+        if (!hadAttachments) continue;
+        const remainsConnected = movedWalls.some(moved =>
+            [moved.start.id, moved.end.id].some(cornerId =>
+                connectedMovedEndpoints.has(cornerId) &&
+                candidate.walls.some(attached =>
+                    !movedWallIds.has(attached.id) &&
+                    (attached.start.id === cornerId || attached.end.id === cornerId)
+                )
+            )
+        );
+        if (!remainsConnected) return structure;
+    }
+
+    const wallFinishes = { ...candidate.wallFinishes };
+    const selectedFinish = structure.wallFinishes[wallId];
+    if (selectedFinish) {
+        for (const movedWall of movedWalls) {
+            wallFinishes[movedWall.id] = { ...selectedFinish };
+        }
+    }
+
+    const remapMovedElements = <T extends { wallId: string; position: Point3 }>(
+        elements: T[]
+    ): T[] | null => {
+        const result: T[] = [];
+        for (const element of elements.filter(item => item.wallId === wallId)) {
+            const position = {
+                ...element.position,
+                x: element.position.x + delta.x,
+                z: element.position.z + delta.z
+            };
+            const host = movedWalls.find(item =>
+                pointOnSegment2D(position, item.start.position, item.end.position)
+            );
+            if (!host) return null;
+            result.push({ ...element, wallId: host.id, position });
+        }
+        return result;
+    };
+
+    const doors = remapMovedElements(structure.doors);
+    const windows = remapMovedElements(structure.windows);
+    const openings = remapMovedElements(structure.openings);
+    if (!doors || !windows || !openings) return structure;
+
+    return {
+        ...candidate,
+        wallFinishes,
+        doors: [...candidate.doors, ...doors],
+        windows: [...candidate.windows, ...windows],
+        openings: [...candidate.openings, ...openings]
+    };
 }
 
 export function moveStructureWalls(
@@ -1244,7 +1719,9 @@ function moveStructureCorners(
 export function addWallSegmentToStructure(
     structure: ManagedStructure,
     startCorner: StructureCorner,
-    endCorner: StructureCorner
+    endCorner: StructureCorner,
+    idFactory: StructureGeometryIdFactory = () => crypto.randomUUID(),
+    additionalProtectedWallIds: ReadonlySet<string> = new Set()
 ): ManagedStructure {
     if (
         startCorner.id === endCorner.id ||
@@ -1277,27 +1754,36 @@ export function addWallSegmentToStructure(
         start: findCornerAt(wall.start.position) ?? wall.start,
         end: findCornerAt(wall.end.position) ?? wall.end
     }));
-    const getOrCreateCorner = (point: Point3): StructureCorner => {
+    const getOrCreateCorner = (point: Point3, key: string): StructureCorner => {
         const existing = findCornerAt(point);
         if (existing) return existing;
-        const corner = { id: crypto.randomUUID(), position: { ...point } };
+        const corner = { id: idFactory(key), position: { ...point } };
         corners.push(corner);
         return corner;
     };
 
     const canonicalStart = findCornerAt(startCorner.position) ?? startCorner;
     const canonicalEnd = findCornerAt(endCorner.position) ?? endCorner;
+    const intersections = findSegmentIntersections(startCorner.position, endPoint, existingWalls);
+    const intersectionKeys = new Map(
+        intersections.map((intersection, index) => [
+            intersection,
+            `intersection-corner:${intersection.wallId}:${index}`
+        ])
+    );
     for (const corner of [startCorner, endCorner]) {
         if (!corners.some(existing => existing.id === corner.id)) {
             corners.push(corner);
         }
     }
-    const intersections = findSegmentIntersections(startCorner.position, endPoint, existingWalls);
     const pathCorners = [
         { parameter: 0, corner: canonicalStart },
         ...intersections.map(intersection => ({
             parameter: intersection.parameter,
-            corner: getOrCreateCorner(intersection.point)
+            corner: getOrCreateCorner(
+                intersection.point,
+                intersectionKeys.get(intersection) ?? "intersection-corner"
+            )
         })),
         { parameter: 1, corner: canonicalEnd }
     ].sort((a, b) => a.parameter - b.parameter);
@@ -1334,7 +1820,10 @@ export function addWallSegmentToStructure(
                     ? wall.start
                     : parameter >= 0.999
                     ? wall.end
-                    : getOrCreateCorner(point);
+                    : getOrCreateCorner(
+                        point,
+                        intersectionKeys.get(intersection) ?? "intersection-corner"
+                    );
                 return { parameter: Math.max(0, Math.min(1, parameter)), corner };
             })
             .sort((a, b) => a.parameter - b.parameter);
@@ -1357,7 +1846,9 @@ export function addWallSegmentToStructure(
             if (distance(start.position, end.position) <= 0.001) continue;
             sections.push({
                 ...wall,
-                id: sections.length === 0 ? wall.id : crypto.randomUUID(),
+                id: sections.length === 0
+                    ? wall.id
+                    : idFactory(`split-wall:${wall.id}:${sections.length}`),
                 start: { id: start.id, position: { ...start.position } },
                 end: { id: end.id, position: { ...end.position } }
             });
@@ -1366,12 +1857,15 @@ export function addWallSegmentToStructure(
         walls.push(...sections);
     }
 
+    const insertedWallIds = new Set<string>();
     for (let index = 0; index < orderedCorners.length - 1; index += 1) {
         const start = orderedCorners[index];
         const end = orderedCorners[index + 1];
         if (distance(start.position, end.position) <= 0.001) continue;
+        const insertedWallId = idFactory(`inserted-wall:${index}`);
+        insertedWallIds.add(insertedWallId);
         walls.push({
-            id: crypto.randomUUID(),
+            id: insertedWallId,
             start: { id: start.id, position: { ...start.position } },
             end: { id: end.id, position: { ...end.position } }
         });
@@ -1408,7 +1902,13 @@ export function addWallSegmentToStructure(
         openings: remapElements(structure.openings),
         wallFinishes
     };
-    const normalized = normalizeStructure(candidate);
+    const protectedWallIds = new Set(additionalProtectedWallIds);
+    if (protectedWallIds.size > 0) {
+        for (const insertedWallId of insertedWallIds) {
+            protectedWallIds.add(insertedWallId);
+        }
+    }
+    const normalized = normalizeStructure(candidate, protectedWallIds);
     return {
         ...candidate,
         corners: normalized.corners,

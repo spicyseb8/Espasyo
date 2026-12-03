@@ -309,97 +309,102 @@ export function wallDragDims(
     thickness: number
 ): Dimension[] {
     const selectedWall = movedWalls.find(wall => wall.id === wallId);
-    if (!selectedWall) return [];
+    if (!selectedWall || !sourceWalls.some(wall => wall.id === wallId)) return [];
 
     const dimensions = wallDims(selectedWall, thickness, 16);
-    const adjacentIds = getAdjacentWallIds(sourceWalls, wallId);
-    const adjacentWalls = adjacentIds
-        .map(id => movedWalls.find(wall => wall.id === id))
-        .filter((wall): wall is StructureWall => wall !== undefined);
-    const groups: StructureWall[][] = [];
+    const getConnectedCollinearPath = (seedId: string): StructureWall[] => {
+        const seed = movedWalls.find(wall => wall.id === seedId);
+        if (!seed) return [];
+        const path = [seed];
+        const pathIds = new Set([seed.id]);
+        let changed = true;
+        while (changed) {
+            changed = false;
+            const cornerIds = new Set(path.flatMap(wall => [wall.start.id, wall.end.id]));
+            for (const candidate of movedWalls) {
+                if (
+                    pathIds.has(candidate.id) ||
+                    (!cornerIds.has(candidate.start.id) && !cornerIds.has(candidate.end.id)) ||
+                    !getCollinearWallGroup(candidate, [[seed]])
+                ) continue;
+                path.push(candidate);
+                pathIds.add(candidate.id);
+                changed = true;
+            }
+        }
+        return path;
+    };
+    const addPathDimensions = (path: StructureWall[], kind: "selected" | "adjacent") => {
+        if (path.length === 0) return;
+        const pathIds = path.map(wall => wall.id).sort();
+        const dimensionTone = "selected" as const;
+        for (const wall of path) {
+            if (kind === "selected" && wall.id === selectedWall.id) continue;
+            const start = toPoint(wall.start.position);
+            const end = toPoint(wall.end.position);
+            const length = getLength(start, end);
+            if (length <= 0.01) continue;
+            dimensions.push({
+                id: `drag:${wallId}:${kind}:span:${wall.id}`,
+                start,
+                end,
+                label: formatCentimeters(length),
+                normal: getPerpendicularDimension(start, end),
+                offsetPx: 14,
+                tone: dimensionTone
+            });
+        }
+        if (path.length < 2) return;
 
-    for (const wall of adjacentWalls) {
-        const group = getCollinearWallGroup(wall, groups);
-        if (group) group.push(wall);
-        else groups.push([wall]);
-
-        const start = toPoint(wall.start.position);
-        const end = toPoint(wall.end.position);
-        const length = getLength(start, end);
-        if (length <= 0.01) continue;
-        dimensions.push({
-            id: `drag:${wallId}:span:${wall.id}`,
-            start,
-            end,
-            label: formatCentimeters(length),
-            normal: getPerpendicularDimension(start, end),
-            offsetPx: 14,
-            tone: "selected"
-        });
-    }
-
-    for (const group of groups) {
-        if (group.length < 2) continue;
-        const baseStart = toPoint(group[0].start.position);
-        const baseEnd = toPoint(group[0].end.position);
-        const length = getLength(baseStart, baseEnd);
-        if (length <= 0.001) continue;
+        const baseStart = toPoint(path[0].start.position);
+        const baseEnd = toPoint(path[0].end.position);
+        const baseLength = getLength(baseStart, baseEnd);
+        if (baseLength <= 0.001) return;
         const direction = {
-            x: (baseEnd.x - baseStart.x) / length,
-            z: (baseEnd.z - baseStart.z) / length
+            x: (baseEnd.x - baseStart.x) / baseLength,
+            z: (baseEnd.z - baseStart.z) / baseLength
         };
-        const intervals = group.map(wall => {
+        const intervals = path.map(wall => {
             const start = toPoint(wall.start.position);
             const end = toPoint(wall.end.position);
             const first = (start.x - baseStart.x) * direction.x +
                 (start.z - baseStart.z) * direction.z;
             const second = (end.x - baseStart.x) * direction.x +
                 (end.z - baseStart.z) * direction.z;
-            return {
-                wall,
-                start: Math.min(first, second),
-                end: Math.max(first, second)
-            };
-        }).sort((first, second) => first.start - second.start);
-        const addMergedWallDimension = (
-            component: Array<{ wall: StructureWall; start: number; end: number }>
-        ) => {
-            if (component.length < 2) return;
-            const startDistance = component[0].start;
-            const endDistance = Math.max(...component.map(interval => interval.end));
-            if (endDistance - startDistance <= 0.01) return;
-            const start = {
-                x: baseStart.x + direction.x * startDistance,
-                z: baseStart.z + direction.z * startDistance
-            };
-            const end = {
-                x: baseStart.x + direction.x * endDistance,
-                z: baseStart.z + direction.z * endDistance
-            };
-            const ids = component.map(interval => interval.wall.id).sort();
-            dimensions.push({
-                id: `drag:${wallId}:total:${ids.join(":")}`,
-                start,
-                end,
-                label: formatCentimeters(endDistance - startDistance),
-                normal: getPerpendicularDimension(start, end),
-                offsetPx: 36,
-                tone: "selected"
-            });
+            return { start: Math.min(first, second), end: Math.max(first, second) };
+        });
+        const startDistance = Math.min(...intervals.map(interval => interval.start));
+        const endDistance = Math.max(...intervals.map(interval => interval.end));
+        if (endDistance - startDistance <= 0.01) return;
+        const start = {
+            x: baseStart.x + direction.x * startDistance,
+            z: baseStart.z + direction.z * startDistance
         };
-        let component = [intervals[0]];
-        for (const interval of intervals.slice(1)) {
-            const previous = component.at(-1)!;
-            if (interval.start <= previous.end + 0.001) {
-                component.push(interval);
-                continue;
-            }
-            addMergedWallDimension(component);
-            component = [interval];
-        }
-        addMergedWallDimension(component);
-    }
+        const end = {
+            x: baseStart.x + direction.x * endDistance,
+            z: baseStart.z + direction.z * endDistance
+        };
+        dimensions.push({
+            id: `drag:${wallId}:${kind}:total:${pathIds.join(":")}`,
+            start,
+            end,
+            label: formatCentimeters(endDistance - startDistance),
+            normal: getPerpendicularDimension(start, end),
+            offsetPx: kind === "selected" ? 36 : 28,
+            tone: dimensionTone
+        });
+    };
 
+    const selectedPath = getConnectedCollinearPath(wallId);
+    addPathDimensions(selectedPath, "selected");
+
+    const dimensionedAdjacentIds = new Set<string>();
+    for (const adjacentId of getAdjacentWallIds(sourceWalls, wallId)) {
+        const path = getConnectedCollinearPath(adjacentId);
+        if (path.some(wall => dimensionedAdjacentIds.has(wall.id))) continue;
+        for (const wall of path) dimensionedAdjacentIds.add(wall.id);
+        addPathDimensions(path, "adjacent");
+    }
     return dimensions;
 }
 

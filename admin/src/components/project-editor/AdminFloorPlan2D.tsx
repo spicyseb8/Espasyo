@@ -34,12 +34,17 @@ import {
     getFloorMaterials,
     LOCAL_DEFAULT_FLOOR_TEXTURE
 } from "@/services/assets/floorsload";
+import {
+    canShowRoomAreaLabel,
+    formatAreaSquareMeters,
+    getRoomAreaLabelPoint
+} from "./roomAreaLabel";
 import type { AdminStructuralTool } from "./Admintooldock";
 import {
     addWallLoopToStructure,
     addWallSegmentBetweenPoints,
-    closestPointOnWall,
     getUniqueCornersById,
+    getWallsAtStructureCorner,
     getHostedWallElementError,
     getWallMovementAxis,
     hasPartialPolygonOverlap,
@@ -47,10 +52,12 @@ import {
     snapAxisAlignedWallDelta,
     snapPointToStructure,
     snap90Degrees,
+    moveStructureWallEndpoint,
     moveStructureWallAnchored,
     splitStructureWallAtPoint
 } from "./structureGeometry";
-import { moveStructureCorner, moveStructureWalls } from "./structureGeometry";
+import { moveStructureWalls } from "./structureGeometry";
+import type { WallEndpointSide } from "./structureGeometry";
 import { createStaircaseFootprintPreview } from "./staircaseActions";
 import {
     getStaircaseFootprint,
@@ -65,6 +72,7 @@ import type {
 import type { StaircaseCandidate } from "./staircaseActions";
 import type { Point3 } from "./structureGeometry";
 import type { WallMovementAxis } from "./structureGeometry";
+import type { StructureGeometryIdFactory } from "./structureGeometry";
 import {
     getWallMovementError,
     getDraftGridBounds,
@@ -122,7 +130,7 @@ interface AdminFloorPlan2DProps {
     ) => { severity: "valid" | "warning" | "error"; message: string };
     onToolChange: (tool: AdminStructuralTool) => void;
     onSelectWall: (wallId: string | null) => void;
-    onSelectRegion: (regionId: string) => void;
+    onSelectRegion: (regionId: string | null) => void;
     onCommit: (next: ManagedStructure, previous: ManagedStructure) => boolean;
     onDeleteWalls: (wallIds: string[]) => void;
     onPlaceStaircase: (
@@ -156,14 +164,30 @@ interface AdminFloorPlan2DProps {
 interface DragState {
     pointerId: number;
     startPoint: { x: number; z: number };
+    pointerStart?: { x: number; y: number };
+    preview?: ManagedStructure;
     source: ManagedStructure;
-    kind: "wall" | "walls" | "corner" | "blueprint";
+    kind: "wall" | "walls" | "endpoint" | "blueprint";
     wallId?: string;
     wallIds?: string[];
     cornerId?: string;
+    endpoint?: WallEndpointSide;
     movementAxis?: WallMovementAxis;
+    idFactory?: StructureGeometryIdFactory;
     blueprintPosition?: { x: number; z: number };
+    constraintBlocked?: boolean;
     moved: boolean;
+}
+
+function createDragIdFactory(): StructureGeometryIdFactory {
+    const ids = new Map<string, string>();
+    return key => {
+        const existing = ids.get(key);
+        if (existing) return existing;
+        const id = crypto.randomUUID();
+        ids.set(key, id);
+        return id;
+    };
 }
 
 export interface StaircasePreviewFeedback {
@@ -215,67 +239,6 @@ function getRegionBoundaryPath(region: Region): string {
             "Z"
         ].join(" "))
         .join(" ");
-}
-
-function distanceToSegment2D(
-    point: { x: number; z: number },
-    start: { x: number; z: number },
-    end: { x: number; z: number }
-): number {
-    const dx = end.x - start.x;
-    const dz = end.z - start.z;
-    const lengthSquared = dx * dx + dz * dz;
-    if (lengthSquared === 0) return Math.hypot(point.x - start.x, point.z - start.z);
-    const t = Math.max(0, Math.min(1,
-        ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared
-    ));
-    return Math.hypot(point.x - start.x - t * dx, point.z - start.z - t * dz);
-}
-
-function getRegionLabelPoint(region: Region): { x: number; z: number; clearance: number } | null {
-    const loops = region.boundaryLoops.length > 0
-        ? region.boundaryLoops
-        : [{ corners: region.corners, wallIds: [] }];
-    const outer = loops[0].corners;
-    if (outer.length < 3) return null;
-
-    const minX = Math.min(...outer.map(point => point.x));
-    const maxX = Math.max(...outer.map(point => point.x));
-    const minZ = Math.min(...outer.map(point => point.z));
-    const maxZ = Math.max(...outer.map(point => point.z));
-    const resolution = 20;
-    let best: { x: number; z: number; clearance: number } | null = null;
-
-    for (let xIndex = 0; xIndex <= resolution; xIndex += 1) {
-        for (let zIndex = 0; zIndex <= resolution; zIndex += 1) {
-            const point = {
-                x: minX + ((maxX - minX) * xIndex) / resolution,
-                z: minZ + ((maxZ - minZ) * zIndex) / resolution
-            };
-            const vector = new Vector3(point.x, 0, point.z);
-            if (
-                !pointInPolygon(vector, outer) ||
-                loops.slice(1).some(loop => pointInPolygon(vector, loop.corners))
-            ) {
-                continue;
-            }
-
-            const clearance = Math.min(...loops.flatMap(loop =>
-                loop.corners.map((start, index) =>
-                    distanceToSegment2D(
-                        point,
-                        start,
-                        loop.corners[(index + 1) % loop.corners.length]
-                    )
-                )
-            ));
-            if (!best || clearance > best.clearance) {
-                best = { ...point, clearance };
-            }
-        }
-    }
-
-    return best;
 }
 
 function getFloorTextureUrl(material: Material): string | null {
@@ -413,6 +376,7 @@ export default function AdminFloorPlan2D({
         primary: selectedWallId,
         ids: selectedWallId ? [selectedWallId] : []
     }));
+    const [selectedCornerId, setSelectedCornerId] = useState<string | null>(null);
     const [pendingWallStart, setPendingWallStart] = useState<Point3 | null>(null);
     const [wallChainStart, setWallChainStart] = useState<Point3 | null>(null);
     const [pendingRoomStart, setPendingRoomStart] = useState<Point3 | null>(null);
@@ -579,7 +543,8 @@ export default function AdminFloorPlan2D({
             patternWidth: validDimension(material?.width, 1),
             patternHeight: validDimension(material?.length, 1),
             isAssigned: Boolean(assignedMaterialId),
-            labelPoint: getRegionLabelPoint(region)
+            labelPoint: getRoomAreaLabelPoint(region),
+            areaLabel: formatAreaSquareMeters(Math.abs(region.area)) ?? "Area unavailable"
         };
     }), [
         defaultFloorMaterial,
@@ -617,8 +582,49 @@ export default function AdminFloorPlan2D({
                 const wall = walls.find(item => item.id === wallId);
                 return wall ? wallDims(wall, thickness) : [];
             });
-        const selectedRegion = !previewStructure
-            ? displayRegions.find(region => region.id === selectedRegionId)
+        const selectedSourceRegion = regions.find(region => region.id === selectedRegionId);
+        const selectedRegion = selectedSourceRegion
+            ? displayRegions.find(region => region.id === selectedRegionId) ??
+                (() => {
+                    const sourceWallIds = new Set(
+                        selectedSourceRegion.boundaryLoops.flatMap(loop => loop.wallIds)
+                    );
+                    const sourceCenter = selectedSourceRegion.corners.reduce(
+                        (center, point) => ({
+                            x: center.x + point.x / selectedSourceRegion.corners.length,
+                            z: center.z + point.z / selectedSourceRegion.corners.length
+                        }),
+                        { x: 0, z: 0 }
+                    );
+                    return displayRegions
+                        .map(region => {
+                            const candidateWallIds = new Set(
+                                region.boundaryLoops.flatMap(loop => loop.wallIds)
+                            );
+                            const sharedCount = [...sourceWallIds]
+                                .filter(id => candidateWallIds.has(id)).length;
+                            const unionCount = new Set([...sourceWallIds, ...candidateWallIds]).size;
+                            const center = region.corners.reduce(
+                                (result, point) => ({
+                                    x: result.x + point.x / region.corners.length,
+                                    z: result.z + point.z / region.corners.length
+                                }),
+                                { x: 0, z: 0 }
+                            );
+                            return {
+                                region,
+                                score: unionCount > 0 ? sharedCount / unionCount : 0,
+                                centerDistance: Math.hypot(
+                                    center.x - sourceCenter.x,
+                                    center.z - sourceCenter.z
+                                )
+                            };
+                        })
+                        .filter(candidate => candidate.score > 0)
+                        .sort((a, b) =>
+                            b.score - a.score || a.centerDistance - b.centerDistance
+                        )[0]?.region;
+                })()
             : undefined;
         if (selectedRegion) {
             dimensions.push(...roomDims(
@@ -634,6 +640,7 @@ export default function AdminFloorPlan2D({
         displayRegions,
         selectedRegionId,
         selectedWallIds,
+        regions,
         structure.wallThickness,
         structure.walls
     ]);
@@ -789,6 +796,7 @@ export default function AdminFloorPlan2D({
         setPendingStairStart(null);
         setPreviewPoint(null);
         setSnapGuides(null);
+        setSelectedCornerId(null);
     }, [tool]);
 
     const regionAt = useCallback((point: { x: number; z: number }) => regions.find(region =>
@@ -919,6 +927,10 @@ export default function AdminFloorPlan2D({
 
     const cancelDrawing = () => {
         if (cancelActiveDrag()) return;
+        if (selectedCornerId) {
+            setSelectedCornerId(null);
+            return;
+        }
         if (calibrationStep !== "idle") {
             onCalibrationCancel();
             return;
@@ -1117,6 +1129,33 @@ export default function AdminFloorPlan2D({
         ) return false;
         const point = screenToSvgWorld(event.clientX, event.clientY);
         if (!point) return false;
+        const startEndpointDrag = (
+            wall: typeof structure.walls[number],
+            cornerId: string,
+            endpoint: WallEndpointSide
+        ) => {
+            setSelectedCornerId(cornerId);
+            const wallIds = selectedWallIds.includes(wall.id)
+                ? selectedWallIds
+                : [wall.id];
+            updateWallSelection(wallIds, wall.id);
+            onSelectRegion(null);
+            dragRef.current = {
+                pointerId: event.pointerId,
+                startPoint: point,
+                pointerStart: { x: event.clientX, y: event.clientY },
+                source: structure,
+                kind: "endpoint",
+                wallId: wall.id,
+                cornerId,
+                endpoint,
+                idFactory: createDragIdFactory(),
+                moved: false
+            };
+            event.currentTarget.setPointerCapture(event.pointerId);
+            event.preventDefault();
+            return true;
+        };
         const stairId = target.closest("[data-stair-id]")?.getAttribute("data-stair-id");
         if (stairId) {
             onSelectStaircase(stairId);
@@ -1129,29 +1168,51 @@ export default function AdminFloorPlan2D({
             event.preventDefault();
             return true;
         }
+        const endpointWallId = target.closest("[data-endpoint-wall-id]")?.getAttribute("data-endpoint-wall-id");
+        const endpointCornerId = target.closest("[data-endpoint-corner-id]")?.getAttribute("data-endpoint-corner-id");
+        if (endpointWallId && endpointCornerId) {
+            const wall = structure.walls.find(item => item.id === endpointWallId);
+            const endpoint = wall?.start.id === endpointCornerId
+                ? "start"
+                : wall?.end.id === endpointCornerId
+                    ? "end"
+                    : null;
+            if (!wall || !endpoint) return false;
+            return startEndpointDrag(wall, endpointCornerId, endpoint);
+        }
         const cornerId = target.closest("[data-corner-id]")?.getAttribute("data-corner-id");
         if (cornerId) {
             const corner = structure.walls.flatMap(wall => [wall.start, wall.end])
                 .find(item => item.id === cornerId);
             if (!corner) return false;
-            updateWallSelection(structure.walls
-                .filter(wall => wall.start.id === cornerId || wall.end.id === cornerId)
-                .map(wall => wall.id));
-            dragRef.current = {
-                pointerId: event.pointerId,
-                startPoint: { x: corner.position.x, z: corner.position.z },
-                source: structure,
-                kind: "corner",
-                cornerId,
-                moved: false
-            };
-            event.currentTarget.setPointerCapture(event.pointerId);
+            const connectedWallIds = new Set(
+                getWallsAtStructureCorner(structure, cornerId).map(wall => wall.id)
+            );
+            const preferredWall = selectedWallId && connectedWallIds.has(selectedWallId)
+                ? structure.walls.find(wall => wall.id === selectedWallId)
+                : null;
+            const selectedConnectedWalls = selectedWallIds
+                .filter(wallId => connectedWallIds.has(wallId))
+                .map(wallId => structure.walls.find(wall => wall.id === wallId))
+                .filter((wall): wall is typeof structure.walls[number] => Boolean(wall));
+            const selectedWall = preferredWall ??
+                (selectedConnectedWalls.length === 1 ? selectedConnectedWalls[0] : null);
+            if (selectedWall) {
+                const endpoint: WallEndpointSide = selectedWall.start.id === cornerId
+                    ? "start"
+                    : "end";
+                return startEndpointDrag(selectedWall, cornerId, endpoint);
+            }
+            setSelectedCornerId(cornerId);
+            if (selectedConnectedWalls.length === 0) updateWallSelection([]);
+            onSelectRegion(null);
             event.preventDefault();
             return true;
         }
 
         const wallId = target.closest("[data-wall-id]")?.getAttribute("data-wall-id");
         if (!wallId) return false;
+        setSelectedCornerId(null);
         const draggedWall = structure.walls.find(wall => wall.id === wallId);
         if (!draggedWall) return false;
         const selected = event.shiftKey
@@ -1177,10 +1238,8 @@ export default function AdminFloorPlan2D({
         if (selected.length > 1) {
             dragRef.current = {
                 pointerId: event.pointerId,
-                startPoint: closestPointOnWall(
-                    { x: point.x, y: 0, z: point.z },
-                    structure.walls.find(wall => wall.id === wallId)!
-                ),
+                startPoint: point,
+                pointerStart: { x: event.clientX, y: event.clientY },
                 source: structure,
                 kind: "walls",
                 wallIds: selected,
@@ -1189,14 +1248,13 @@ export default function AdminFloorPlan2D({
         } else {
             dragRef.current = {
                 pointerId: event.pointerId,
-                startPoint: closestPointOnWall(
-                    { x: point.x, y: 0, z: point.z },
-                    structure.walls.find(wall => wall.id === wallId)!
-                ),
+                startPoint: point,
+                pointerStart: { x: event.clientX, y: event.clientY },
                 source: structure,
                 kind: "wall",
                 wallId,
                 movementAxis: getWallMovementAxis(draggedWall),
+                idFactory: createDragIdFactory(),
                 moved: false
             };
         }
@@ -1277,6 +1335,14 @@ export default function AdminFloorPlan2D({
             drag.moved = true;
             return;
         }
+        if (
+            drag.pointerStart &&
+            !drag.moved &&
+            Math.hypot(
+                event.clientX - drag.pointerStart.x,
+                event.clientY - drag.pointerStart.y
+            ) < 3
+        ) return;
         if (drag.wallIds?.length === 0 && drag.startPoint.x === event.clientX && drag.startPoint.z === event.clientY) return;
         const isPan = drag.kind === "walls" && drag.wallIds?.length === 0;
         if (isPan) {
@@ -1307,21 +1373,64 @@ export default function AdminFloorPlan2D({
         }
         if (Math.hypot(delta.x, delta.z) <= 0.001) {
             drag.moved = false;
+            drag.constraintBlocked = false;
+            drag.preview = undefined;
             setPreviewStructure(null);
             return;
         }
-        drag.moved = true;
-        const next = drag.kind === "corner"
-            ? moveStructureCorner(drag.source, drag.cornerId!, {
-                x: (drag.source.walls.flatMap(wall => [wall.start, wall.end])
-                    .find(corner => corner.id === drag.cornerId)?.position.x ?? point.x) + delta.x,
-                y: 0,
-                z: (drag.source.walls.flatMap(wall => [wall.start, wall.end])
-                    .find(corner => corner.id === drag.cornerId)?.position.z ?? point.z) + delta.z
-            })
+        const next = drag.kind === "endpoint"
+            ? (() => {
+                const wall = drag.source.walls.find(item => item.id === drag.wallId);
+                const endpoint = wall && drag.endpoint
+                    ? wall[drag.endpoint]
+                    : null;
+                if (!wall || !endpoint || !drag.endpoint) return drag.source;
+                const requestedPosition = {
+                    ...endpoint.position,
+                    x: endpoint.position.x + delta.x,
+                    z: endpoint.position.z + delta.z
+                };
+                const snap = snapPointToStructure(
+                    requestedPosition,
+                    drag.source,
+                    screenToleranceInWorld(10, viewport.scale),
+                    true
+                );
+                const ownEndpointIsUnshared = snap.cornerId === endpoint.id &&
+                    getWallsAtStructureCorner(drag.source, endpoint.id)
+                        .every(attached => attached.id === wall.id);
+                setSnapGuides(ownEndpointIsUnshared ? null : {
+                    alignedX: snap.alignedX,
+                    alignedZ: snap.alignedZ,
+                    wallId: snap.wallId,
+                    cornerId: snap.cornerId
+                });
+                return moveStructureWallEndpoint(
+                    drag.source,
+                    wall.id,
+                    drag.endpoint,
+                    ownEndpointIsUnshared ? requestedPosition : snap.point,
+                    drag.idFactory
+                );
+            })()
             : drag.kind === "walls"
                 ? moveStructureWalls(drag.source, drag.wallIds ?? [], delta)
-                : moveStructureWallAnchored(drag.source, drag.wallId ?? "", delta);
+                : moveStructureWallAnchored(
+                    drag.source,
+                    drag.wallId ?? "",
+                    delta,
+                    drag.idFactory
+                );
+        if ((drag.kind === "wall" || drag.kind === "endpoint") && next === drag.source) {
+            drag.moved = false;
+            drag.constraintBlocked = true;
+            drag.preview = undefined;
+            setPreviewStructure(null);
+            return;
+        }
+        drag.constraintBlocked = false;
+        drag.moved = true;
+        drag.preview = next;
         setPreviewStructure(next);
     };
 
@@ -1337,7 +1446,7 @@ export default function AdminFloorPlan2D({
             return;
         }
         if (drag.moved && drag.kind !== "walls" || (drag.moved && (drag.wallIds?.length ?? 0) > 0)) {
-            const next = previewStructure;
+            const next = drag.preview ?? previewStructure;
             if (next) {
                 const error = getWallMovementError(drag.source.walls, next.walls) ??
                     (!getHostedWallElementError(drag.source)
@@ -1346,7 +1455,10 @@ export default function AdminFloorPlan2D({
                 if (error) {
                     onStatus(error);
                 } else if (onCommit(next, drag.source)) {
-                    onStatus("Wall geometry updated.");
+                    onStatus(drag.kind === "endpoint"
+                        ? "Wall endpoint updated."
+                        : "Wall geometry updated.");
+                    if (drag.kind === "endpoint") setSelectedCornerId(null);
                 }
             }
             suppressClick.current = true;
@@ -1354,6 +1466,11 @@ export default function AdminFloorPlan2D({
         } else if (drag.moved) {
             suppressClick.current = true;
             setTimeout(() => { suppressClick.current = false; }, 0);
+        }
+        if (drag.kind === "wall" && drag.constraintBlocked) {
+            onStatus("This move could not be reconstructed without losing connected geometry.");
+        } else if (drag.kind === "endpoint" && drag.constraintBlocked) {
+            onStatus("This endpoint cannot move there without breaking its wall geometry.");
         }
         setPreviewStructure(null);
     };
@@ -1369,12 +1486,24 @@ export default function AdminFloorPlan2D({
         if (target?.closest("[data-blueprint]")) return;
         const regionId = target?.closest("[data-region-id]")?.getAttribute("data-region-id");
         if (tool === "select" && regionId) {
+            setSelectedCornerId(null);
+            updateWallSelection([]);
             onSelectWall(null);
             onSelectRegion(regionId);
             return;
         }
+        if (
+            tool === "select" &&
+            (target?.closest("[data-corner-id]") || target?.closest("[data-endpoint-wall-id]"))
+        ) return;
         if (calibrationStep === "idle" && target?.closest("[data-wall-id]")) {
             if (tool === "select") return;
+        }
+        if (tool === "select") {
+            setSelectedCornerId(null);
+            updateWallSelection([]);
+            onSelectRegion(null);
+            return;
         }
         const point = screenToSvgWorld(event.clientX, event.clientY);
         if (point) handleDrawClick(point);
@@ -1471,12 +1600,24 @@ export default function AdminFloorPlan2D({
         const start = selectedWall.start.position;
         const end = selectedWall.end.position;
         const currentLength = measureWall(selectedWall);
+        if (Math.abs(requested - currentLength) <= 0.001) return;
         const nextEnd = {
             x: start.x + (end.x - start.x) / currentLength * requested,
             y: end.y,
             z: start.z + (end.z - start.z) / currentLength * requested
         };
-        const next = moveStructureCorner(structure, selectedWall.end.id, nextEnd);
+        const next = moveStructureWallEndpoint(
+            structure,
+            selectedWallId,
+            "end",
+            nextEnd,
+            createDragIdFactory()
+        );
+        if (next === structure) {
+            onStatus("This wall endpoint cannot be moved to that length without invalidating connected geometry.");
+            setLengthDraft(currentLength.toFixed(2));
+            return;
+        }
         const error = getWallMovementError(structure.walls, next.walls) ??
             (!getHostedWallElementError(structure)
                 ? getHostedWallElementError(next)
@@ -1527,6 +1668,11 @@ export default function AdminFloorPlan2D({
 
     const width = size.width;
     const height = size.height;
+    const cornerTargets = getUniqueCornersById([
+        ...structure.corners,
+        ...structure.walls.flatMap(wall => [wall.start, wall.end])
+    ]);
+    const selectedCorner = cornerTargets.find(corner => corner.id === selectedCornerId) ?? null;
     const activeFloorIssues = validation.issues.filter(issue => issue.floorId === activeFloorId);
     const issueWallIds = new Set(activeFloorIssues.flatMap(issue => issue.wallIds));
     const issueCornerIds = new Set(activeFloorIssues.flatMap(issue => issue.cornerIds));
@@ -1682,7 +1828,7 @@ export default function AdminFloorPlan2D({
                                     pointerEvents="none"
                                 >
                                     <title>
-                                        {`${surface.isAssigned ? "Assigned" : "Default"} floor finish: ${surface.materialName} · ${Math.abs(surface.region.area).toFixed(2)} m²`}
+                                        {`${surface.isAssigned ? "Assigned" : "Default"} floor finish: ${surface.materialName} · ${surface.areaLabel}`}
                                     </title>
                                 </path>
                                 <path
@@ -1703,8 +1849,11 @@ export default function AdminFloorPlan2D({
                                         pointerEvents="none"
                                     />
                                 )}
-                                {surface.labelPoint &&
-                                    surface.labelPoint.clearance * viewport.scale >= 8 && (
+                                {surface.labelPoint && canShowRoomAreaLabel(
+                                    Math.abs(surface.region.area),
+                                    surface.labelPoint.clearance,
+                                    viewport.scale
+                                ) && (
                                         <g
                                             className="admin-floorplan-area-label"
                                             transform={`translate(${surface.labelPoint.x} ${surface.labelPoint.z}) scale(1 -1)`}
@@ -1718,7 +1867,7 @@ export default function AdminFloorPlan2D({
                                                 strokeWidth={3 / viewport.scale}
                                                 paintOrder="stroke"
                                             >
-                                                {Math.abs(surface.region.area).toFixed(2)} m²
+                                                {surface.areaLabel}
                                             </text>
                                         </g>
                                     )}
@@ -1846,27 +1995,99 @@ export default function AdminFloorPlan2D({
                                     strokeWidth={Math.max(14 / viewport.scale, structure.wallThickness)}
                                     pointerEvents="stroke"
                                     data-wall-id={wall.id}
+                                    className={tool === "select" && !readOnly
+                                        ? "admin-floorplan-wall-hit"
+                                        : undefined}
                                 />
                             </g>
                         );
                     })}
-                    {selectedWallIds.length > 0 && structure.walls
-                        .filter(wall => selectedWallIds.includes(wall.id))
-                        .flatMap(wall => [wall.start, wall.end])
-                        .filter((corner, index, list) => list.findIndex(item => item.id === corner.id) === index)
-                        .map(corner => (
-                            <circle
-                                key={corner.id}
-                                data-corner-id={corner.id}
-                                cx={corner.position.x}
-                                cy={corner.position.z}
-                                r={6 / viewport.scale}
-                                fill="#fff"
-                                stroke="#1383bd"
-                                strokeWidth={2 / viewport.scale}
-                                className="admin-floorplan-endpoint"
-                            />
-                        ))}
+                    {cornerTargets.map(corner => {
+                        const selected = selectedWallIds.some(wallId =>
+                            structure.walls.some(wall =>
+                                wall.id === wallId &&
+                                (wall.start.id === corner.id || wall.end.id === corner.id)
+                            )
+                        ) || corner.id === selectedCornerId;
+                        return (
+                            <g key={`corner-target:${corner.id}`}>
+                                <circle
+                                    data-corner-id={corner.id}
+                                    cx={corner.position.x}
+                                    cy={corner.position.z}
+                                    r={12 / viewport.scale}
+                                    fill="transparent"
+                                    pointerEvents={tool === "select" && !readOnly ? "all" : "none"}
+                                    className={tool === "select" && !readOnly
+                                        ? "admin-floorplan-corner-target"
+                                        : undefined}
+                                />
+                                {selected && (
+                                    <circle
+                                        cx={corner.position.x}
+                                        cy={corner.position.z}
+                                        r={6 / viewport.scale}
+                                        fill="#fff"
+                                        stroke={corner.id === selectedCornerId ? "#7c3aed" : "#1383bd"}
+                                        strokeWidth={2 / viewport.scale}
+                                        pointerEvents="none"
+                                        className="admin-floorplan-endpoint"
+                                    />
+                                )}
+                            </g>
+                        );
+                    })}
+                    {tool === "select" && !readOnly && selectedCorner && !previewStructure &&
+                        getWallsAtStructureCorner(structure, selectedCorner.id).map(wall => {
+                            const endpoint: WallEndpointSide = wall.start.id === selectedCorner.id
+                                ? "start"
+                                : "end";
+                            const other = endpoint === "start" ? wall.end.position : wall.start.position;
+                            const dx = other.x - selectedCorner.position.x;
+                            const dz = other.z - selectedCorner.position.z;
+                            const length = Math.hypot(dx, dz);
+                            if (length <= 0.001) return null;
+                            const offset = Math.min(0.28, 18 / viewport.scale, length * 0.35);
+                            const handle = {
+                                x: selectedCorner.position.x + dx / length * offset,
+                                z: selectedCorner.position.z + dz / length * offset
+                            };
+                            return (
+                                <g
+                                    key={`endpoint-handle:${wall.id}`}
+                                    data-endpoint-wall-id={wall.id}
+                                    data-endpoint-corner-id={selectedCorner.id}
+                                    className="admin-floorplan-endpoint-handle"
+                                >
+                                    <line
+                                        x1={selectedCorner.position.x}
+                                        y1={selectedCorner.position.z}
+                                        x2={handle.x}
+                                        y2={handle.z}
+                                        stroke="#7c3aed"
+                                        strokeWidth={1.5 / viewport.scale}
+                                        strokeDasharray={`${3 / viewport.scale} ${2 / viewport.scale}`}
+                                        pointerEvents="none"
+                                    />
+                                    <circle
+                                        cx={handle.x}
+                                        cy={handle.z}
+                                        r={6 / viewport.scale}
+                                        fill="#fff"
+                                        stroke="#7c3aed"
+                                        strokeWidth={2 / viewport.scale}
+                                        pointerEvents="all"
+                                    >
+                                        <title>
+                                            {`Drag to extend or shorten wall · ${Math.hypot(
+                                                wall.end.position.x - wall.start.position.x,
+                                                wall.end.position.z - wall.start.position.z
+                                            ).toFixed(2)} m`}
+                                        </title>
+                                    </circle>
+                                </g>
+                            );
+                        })}
                     {getUniqueCornersById(structure.corners)
                         .filter(corner => issueCornerIds.has(corner.id))
                         .map(corner => (

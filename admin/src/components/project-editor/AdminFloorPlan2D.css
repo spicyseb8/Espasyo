@@ -52,6 +52,12 @@
 
 .admin-floorplan-endpoint { cursor: grab; transition: r 0.12s var(--fp-ease); }
 .admin-floorplan-endpoint:active { cursor: grabbing; }
+.admin-floorplan-endpoint-handle { cursor: grab; }
+.admin-floorplan-endpoint-handle:active { cursor: grabbing; }
+.admin-floorplan-wall-hit { cursor: grab; }
+.admin-floorplan-wall-hit:active { cursor: grabbing; }
+.admin-floorplan-corner-target { cursor: grab; }
+.admin-floorplan-corner-target:active { cursor: grabbing; }
 .admin-floorplan-cursor circle { fill: none; stroke: var(--fp-accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
 .admin-floorplan-cursor path { fill: none; stroke: var(--fp-accent); stroke-width: 1px; vector-effect: non-scaling-stroke; opacity: 0.7; }
 .admin-floorplan-area-label { pointer-events: none; }
@@ -245,7 +251,6 @@
     font: inherit;
     font-variant-numeric: tabular-nums;
     text-align: right;
-    -moz-appearance: textfield;
 }
 .admin-floorplan-length-input input::-webkit-outer-spin-button,
 .admin-floorplan-length-input input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }

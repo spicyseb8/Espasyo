@@ -14,9 +14,11 @@ import {
     getUniqueCornersById,
     findNearestWallEndpoint,
     getHostedWallElementError,
+    getWallsAtStructureCorner,
     getWallMovementAxis,
     constrainWallMovementDelta,
     snapAxisAlignedWallDelta,
+    classifyWallAttachment,
     getRoomPreviewGeometry,
     findSegmentIntersections,
     hasPartialPolygonOverlap,
@@ -24,7 +26,9 @@ import {
     moveStructureCorner,
     moveStructureWall,
     moveStructureWallAnchored,
+    moveStructureWallEndpoint,
     moveStructureWalls,
+    projectWallEndpointPosition,
     mergeCollinearWalls,
     reconcileFloorFinishAssignments,
     removeStructureWalls,
@@ -36,6 +40,7 @@ import {
     snap90Degrees,
     snapToCorner,
     snapToGrid,
+    wallLength,
     wallSurfaceArea
 } from "./structureGeometry.ts";
 import {
@@ -51,6 +56,7 @@ import {
 import { calculateBuildElementPlacement } from "./buildElementPlacement.ts";
 import { computeRooms, solveRegions } from "../project-loader/engine/regions/RegionSolver.ts";
 import { createAdminFloorGeometry } from "../project-loader/loader-components/floorGeometry.ts";
+import { getWallMovementError } from "./floorPlanViewport.ts";
 
 function solveStructureRegions(structure) {
     return solveRegions(
@@ -1017,20 +1023,28 @@ test("anchored wall dragging planarizes a T-junction and stretches only direct n
         ]
     };
 
-    const moved = moveStructureWallAnchored(structure, "selected", { x: 0.2, z: 0.5 });
+    const moved = moveStructureWallAnchored(structure, "selected", { x: 0, z: 0.5 });
 
     assert.deepEqual(moved.walls.find(wall => wall.id === "host-lower").start.position, hostStart.position);
     assert.deepEqual(moved.walls.find(wall => wall.id === "host-lower").end.position, {
         x: 0, y: 0, z: 2.5
     });
-    assert.deepEqual(moved.walls.find(wall => wall.id === "host-upper").end.position, hostEnd.position);
+    assert.ok(moved.walls.some(wall =>
+        wall.id !== "host-lower" &&
+        wall.start.position.x === 0 &&
+        wall.end.position.x === 0 &&
+        Math.min(wall.start.position.z, wall.end.position.z) === 2.5 &&
+        Math.max(wall.start.position.z, wall.end.position.z) === 5
+    ));
     assert.deepEqual(moved.walls.find(wall => wall.id === "selected").start.position, {
         x: 0, y: 0, z: 2.5
     });
     assert.deepEqual(moved.walls.find(wall => wall.id === "selected").end.position, {
         x: 4, y: 0, z: 2.5
     });
-    assert.deepEqual(moved.walls.find(wall => wall.id === "corner-neighbor").end.position, neighborEnd.position);
+    assert.deepEqual(moved.walls.find(wall => wall.id === "corner-neighbor").end.position, {
+        x: 4, y: 0, z: 2.5
+    });
     assert.deepEqual(moved.walls.find(wall => wall.id === "remote").start.position, neighborEnd.position);
     assert.ok(Math.abs(
         Math.hypot(
@@ -1038,8 +1052,396 @@ test("anchored wall dragging planarizes a T-junction and stretches only direct n
                 moved.walls.find(wall => wall.id === "corner-neighbor").start.position.x,
             moved.walls.find(wall => wall.id === "corner-neighbor").end.position.z -
                 moved.walls.find(wall => wall.id === "corner-neighbor").start.position.z
-        ) - 1.5
+        ) - 0.5
     ) < 1e-8);
+});
+
+test("classifies wall attachments by direction regardless of endpoint order", () => {
+        const verticalStart = { id: "vertical-start", position: { x: 2, y: 0, z: 5 } };
+        const verticalEnd = { id: "vertical-end", position: { x: 2, y: 0, z: 2 } };
+        const selected = { id: "selected", start: verticalStart, end: verticalEnd };
+        const reversedVertical = {
+            id: "collinear",
+            start: verticalEnd,
+            end: verticalStart
+        };
+        const horizontal = {
+            id: "perpendicular",
+            start: verticalEnd,
+            end: { id: "horizontal-end", position: { x: 4, y: 0, z: 2 } }
+        };
+        const diagonal = {
+            id: "diagonal",
+            start: verticalEnd,
+            end: { id: "diagonal-end", position: { x: 4, y: 0, z: 4 } }
+        };
+
+        assert.equal(classifyWallAttachment(selected, reversedVertical), "collinear");
+        assert.equal(classifyWallAttachment(selected, horizontal), "perpendicular");
+        assert.equal(classifyWallAttachment(selected, diagonal), "diagonal");
+});
+
+test("reconstructs a vertical T-junction while keeping the collinear continuation fixed", () => {
+        const upper = { id: "upper", position: { x: 2, y: 0, z: 5 } };
+        const junction = { id: "junction", position: { x: 2, y: 0, z: 2 } };
+        const lower = { id: "lower", position: { x: 2, y: 0, z: 0 } };
+        const branch = { id: "branch", position: { x: 5, y: 0, z: 2 } };
+        const structure = {
+            ...createManagedStructure("project-1", "Plan", "client-1"),
+            corners: [upper, junction, lower, branch],
+            walls: [
+                { id: "selected", start: upper, end: junction },
+                { id: "continuation", start: junction, end: lower },
+                { id: "branch-wall", start: junction, end: branch }
+            ]
+        };
+
+        const ids = new Map();
+        const idFactory = key => {
+            if (!ids.has(key)) ids.set(key, `drag:${ids.size}`);
+            return ids.get(key);
+        };
+        const moved = moveStructureWallAnchored(
+            structure,
+            "selected",
+            { x: 0.5, z: 0 },
+            idFactory
+        );
+        const movedAgain = moveStructureWallAnchored(
+            structure,
+            "selected",
+            { x: 0.5, z: 0 },
+            idFactory
+        );
+        const movedWall = moved.walls.find(wall => wall.id === "selected");
+        const continuation = moved.walls.find(wall => wall.id === "continuation");
+        const branchPieces = moved.walls.filter(wall =>
+            Math.abs(wall.start.position.z - 2) < 1e-8 &&
+            Math.abs(wall.end.position.z - 2) < 1e-8
+        );
+
+        assert.deepEqual(moved, movedAgain);
+        assert.notEqual(moved, structure);
+        assert.deepEqual(movedWall.start.position, { x: 2.5, y: 0, z: 5 });
+        assert.deepEqual(movedWall.end.position, { x: 2.5, y: 0, z: 2 });
+        assert.deepEqual(continuation.start.position, junction.position);
+        assert.deepEqual(continuation.end.position, lower.position);
+        assert.deepEqual(
+            branchPieces.map(wall =>
+                Math.hypot(
+                    wall.end.position.x - wall.start.position.x,
+                    wall.end.position.z - wall.start.position.z
+                )
+            ).sort(),
+            [0.5, 2.5]
+        );
+        assert.ok(branchPieces.some(wall =>
+            [wall.start.id, wall.end.id].includes(movedWall.end.id)
+        ));
+        assert.equal(getWallMovementError(structure.walls, moved.walls), null);
+});
+
+test("reconstructs a horizontal T-junction symmetrically", () => {
+        const left = { id: "left", position: { x: 0, y: 0, z: 2 } };
+        const junction = { id: "junction", position: { x: 2, y: 0, z: 2 } };
+        const right = { id: "right", position: { x: 5, y: 0, z: 2 } };
+        const branch = { id: "branch", position: { x: 2, y: 0, z: 5 } };
+        const structure = {
+            ...createManagedStructure("project-1", "Plan", "client-1"),
+            corners: [left, junction, right, branch],
+            walls: [
+                { id: "selected", start: left, end: junction },
+                { id: "continuation", start: junction, end: right },
+                { id: "branch-wall", start: junction, end: branch }
+            ]
+        };
+
+        const moved = moveStructureWallAnchored(structure, "selected", { x: 0, z: 0.5 });
+        const selected = moved.walls.find(wall => wall.id === "selected");
+        const continuation = moved.walls.find(wall => wall.id === "continuation");
+        assert.deepEqual(selected.end.position, { x: 2, y: 0, z: 2.5 });
+        assert.deepEqual(continuation.start.position, junction.position);
+        assert.deepEqual(continuation.end.position, right.position);
+        assert.ok(moved.walls.some(wall =>
+            [wall.start.id, wall.end.id].includes(selected.end.id)
+        ));
+});
+
+test("reconstructs a four-way junction without diagonalizing any wall", () => {
+        const upper = { id: "upper", position: { x: 2, y: 0, z: 5 } };
+        const junction = { id: "junction", position: { x: 2, y: 0, z: 2 } };
+        const lower = { id: "lower", position: { x: 2, y: 0, z: 0 } };
+        const left = { id: "left", position: { x: 0, y: 0, z: 2 } };
+        const right = { id: "right", position: { x: 5, y: 0, z: 2 } };
+        const structure = {
+            ...createManagedStructure("project-1", "Plan", "client-1"),
+            corners: [upper, junction, lower, left, right],
+            walls: [
+                { id: "selected", start: upper, end: junction },
+                { id: "continuation", start: junction, end: lower },
+                { id: "branch-left", start: left, end: junction },
+                { id: "branch-right", start: junction, end: right }
+            ]
+        };
+
+        const moved = moveStructureWallAnchored(structure, "selected", { x: 0.5, z: 0 });
+        assert.notEqual(moved, structure);
+        assert.ok(moved.walls.every(wall =>
+            Math.abs(wall.start.position.x - wall.end.position.x) < 1e-8 ||
+            Math.abs(wall.start.position.z - wall.end.position.z) < 1e-8
+        ));
+        assert.deepEqual(
+            moved.walls.find(wall => wall.id === "continuation").start.position,
+            junction.position
+        );
+});
+
+test("extends connected perpendicular walls when the moved junction passes their endpoints", () => {
+    const bottomFar = { id: "bottom-far", position: { x: -2, y: 0, z: 0 } };
+    const bottom = { id: "bottom", position: { x: 0, y: 0, z: 0 } };
+    const junction = { id: "junction", position: { x: 0, y: 0, z: 3 } };
+    const top = { id: "top", position: { x: 0, y: 0, z: 5 } };
+    const branchEnd = { id: "branch-end", position: { x: 2, y: 0, z: 3 } };
+    const structure = {
+        ...createManagedStructure("project-1", "Plan", "client-1"),
+        corners: [bottomFar, bottom, junction, top, branchEnd],
+        walls: [
+            { id: "selected", start: bottom, end: junction },
+            { id: "continuation", start: junction, end: top },
+            { id: "branch", start: junction, end: branchEnd },
+            { id: "bottom-connection", start: bottomFar, end: bottom }
+        ],
+        doors: [{
+            id: "selected-door",
+            assetId: "asset-door",
+            wallId: "selected",
+            position: { x: 0, y: 1, z: 1 },
+            rotationY: 0,
+            width: 0.6,
+            height: 2,
+            depth: 0.1
+        }],
+        windows: [{
+            id: "branch-window",
+            assetId: "asset-window",
+            wallId: "branch",
+            position: { x: 1, y: 1, z: 3 },
+            rotationY: 0,
+            width: 0.4,
+            height: 1,
+            depth: 0.1
+        }],
+        openings: [{
+            id: "branch-opening",
+            wallId: "branch",
+            position: { x: 1.5, y: 1, z: 3 },
+            rotationY: 0,
+            width: 0.4,
+            height: 1,
+            depth: 0.1,
+            shape: "rectangle"
+        }],
+        wallFinishes: {
+            selected: { inside: "selected-finish" },
+            branch: { inside: "branch-finish" }
+        }
+    };
+
+    const moved = moveStructureWallAnchored(
+        structure,
+        "selected",
+        { x: 4, z: 0 },
+        key => `drag:${key}`
+    );
+    const selected = moved.walls.find(wall => wall.id === "selected");
+    const extendedBranch = moved.walls.find(wall =>
+        wall.id !== "branch" &&
+        wall.start.position.z === 3 &&
+        wall.end.position.z === 3 &&
+        Math.max(wall.start.position.x, wall.end.position.x) > 2
+    );
+    const extendedBottom = moved.walls.find(wall =>
+        wall.id === "bottom-connection" &&
+        Math.max(wall.start.position.x, wall.end.position.x) >= 4
+    );
+
+    assert.notEqual(moved, structure);
+    assert.deepEqual(selected.start.position, { x: 4, y: 0, z: 0 });
+    assert.deepEqual(selected.end.position, { x: 4, y: 0, z: 3 });
+    assert.equal(moved.walls.find(wall => wall.id === "continuation").start.position.x, 0);
+    assert.deepEqual(extendedBranch?.end.position.x === 4
+        ? extendedBranch.end.position
+        : extendedBranch?.start.position, { x: 4, y: 0, z: 3 });
+    assert.ok(extendedBottom);
+    assert.equal(extendedBottom.start.position.x, -2);
+    assert.deepEqual(moved.doors[0].position, { x: 4, y: 1, z: 1 });
+    assert.equal(moved.doors[0].wallId, "selected");
+    assert.equal(moved.windows[0].wallId, "branch");
+    assert.equal(moved.openings[0].wallId, "branch");
+    assert.deepEqual(moved.wallFinishes.selected, { inside: "selected-finish" });
+    assert.ok(moved.walls.some(wall =>
+        wall.id !== "branch" &&
+        moved.wallFinishes[wall.id]?.inside === "branch-finish"
+    ));
+    assert.equal(getHostedWallElementError(moved), null);
+    assert.equal(getWallMovementError(structure.walls, moved.walls), null);
+
+    const historyEntry = createStructureHistoryEntry("floor-1", structure, moved);
+    const undone = undoStructureHistory(
+        [{ floorId: "floor-1", name: "1st Floor", structure: moved }],
+        { "floor-1": [historyEntry] },
+        {},
+        "floor-1"
+    );
+    assert.deepEqual(undone.floors[0].structure, structure);
+    const redone = redoStructureHistory(
+        undone.floors,
+        undone.historyByFloor,
+        undone.futureByFloor,
+        "floor-1"
+    );
+    assert.deepEqual(redone.floors[0].structure, moved);
+});
+
+test("reconstructing a moved room boundary keeps the solved room area synchronized", () => {
+    const structure = createManagedStructure("project-1", "Plan", "client-1");
+    const bottomLeft = { id: "bottom-left", position: { x: 0, y: 0, z: 0 } };
+    const topLeft = { id: "top-left", position: { x: 0, y: 0, z: 4 } };
+    const topRight = { id: "top-right", position: { x: 4, y: 0, z: 4 } };
+    const bottomRight = { id: "bottom-right", position: { x: 4, y: 0, z: 0 } };
+    const room = {
+        ...structure,
+        corners: [bottomLeft, topLeft, topRight, bottomRight],
+        walls: [
+            { id: "left", start: bottomLeft, end: topLeft },
+            { id: "top", start: topLeft, end: topRight },
+            { id: "right", start: topRight, end: bottomRight },
+            { id: "bottom", start: bottomRight, end: bottomLeft }
+        ]
+    };
+
+    const moved = moveStructureWallAnchored(room, "left", { x: 1, z: 0 });
+
+    assert.deepEqual(solveStructureRegions(room).map(region => region.area), [16]);
+    assert.deepEqual(solveStructureRegions(moved).map(region => region.area), [12]);
+    assert.equal(getWallMovementError(room.walls, moved.walls), null);
+});
+
+test("endpoint extension and shortening recalculate the wall-derived room boundary", () => {
+    const structure = createManagedStructure("project-1", "Plan", "client-1");
+    const bottomLeft = { id: "bottom-left", position: { x: 0, y: 0, z: 0 } };
+    const topLeft = { id: "top-left", position: { x: 0, y: 0, z: 4 } };
+    const topRight = { id: "top-right", position: { x: 4, y: 0, z: 4 } };
+    const bottomRight = { id: "bottom-right", position: { x: 4, y: 0, z: 0 } };
+    const room = {
+        ...structure,
+        corners: [bottomLeft, topLeft, topRight, bottomRight],
+        walls: [
+            { id: "left", start: bottomLeft, end: topLeft },
+            { id: "top", start: topRight, end: topLeft },
+            { id: "right", start: bottomRight, end: topRight },
+            { id: "bottom", start: bottomRight, end: bottomLeft }
+        ]
+    };
+    const extend = moveStructureWallEndpoint(
+        room,
+        "right",
+        "end",
+        { x: 4, y: 0, z: 5 }
+    );
+    const returnToSource = moveStructureWallEndpoint(
+        room,
+        "right",
+        "end",
+        { x: 4, y: 0, z: 4 }
+    );
+    const shorten = moveStructureWallEndpoint(
+        room,
+        "right",
+        "end",
+        { x: 4, y: 0, z: 3 }
+    );
+
+    assert.deepEqual(solveStructureRegions(room).map(region => region.area), [16]);
+    assert.deepEqual(solveStructureRegions(extend).map(region => region.area), [16]);
+    assert.equal(returnToSource, room);
+    assert.deepEqual(solveStructureRegions(shorten), []);
+    assert.equal(shorten.walls.find(wall => wall.id === "right").end.position.z, 3);
+    assert.equal(getWallMovementError(room.walls, shorten.walls), null);
+});
+
+test("splits a diagonal connection at its reconstructed intersection", () => {
+        const upper = { id: "upper", position: { x: 2, y: 0, z: 5 } };
+        const junction = { id: "junction", position: { x: 2, y: 0, z: 2 } };
+        const diagonalEnd = { id: "diagonal-end", position: { x: 4, y: 0, z: 4 } };
+        const structure = {
+            ...createManagedStructure("project-1", "Plan", "client-1"),
+            corners: [upper, junction, diagonalEnd],
+            walls: [
+                { id: "selected", start: upper, end: junction },
+                { id: "diagonal", start: junction, end: diagonalEnd }
+            ]
+        };
+
+        const moved = moveStructureWallAnchored(
+            structure,
+            "selected",
+            { x: 0.5, z: 0 },
+            key => `drag:${key}`
+        );
+        const selectedPieces = moved.walls.filter(wall =>
+            Math.abs(wall.start.position.x - 2.5) < 1e-8 &&
+            Math.abs(wall.end.position.x - 2.5) < 1e-8
+        );
+        const diagonalPieces = moved.walls.filter(wall => {
+            const cross = point =>
+                (diagonalEnd.position.x - junction.position.x) *
+                    (point.z - junction.position.z) -
+                (diagonalEnd.position.z - junction.position.z) *
+                    (point.x - junction.position.x);
+            return wall.id !== "selected" &&
+                Math.abs(cross(wall.start.position)) < 1e-8 &&
+                Math.abs(cross(wall.end.position)) < 1e-8;
+        });
+
+        assert.notEqual(moved, structure);
+        assert.equal(selectedPieces.length, 2);
+        assert.equal(diagonalPieces.length, 2);
+        assert.ok(selectedPieces.some(wall =>
+            [wall.start.position, wall.end.position].some(point =>
+                Math.abs(point.x - 2.5) < 1e-8 && Math.abs(point.z - 2.5) < 1e-8
+            )
+        ));
+});
+
+test("splits multiple diagonal connections at distinct intersections along the moved wall", () => {
+        const upper = { id: "upper", position: { x: 2, y: 0, z: 5 } };
+        const junction = { id: "junction", position: { x: 2, y: 0, z: 2 } };
+        const diagonalEndA = { id: "diagonal-a", position: { x: 4, y: 0, z: 4 } };
+        const diagonalEndB = { id: "diagonal-b", position: { x: 5, y: 0, z: 3 } };
+        const structure = {
+            ...createManagedStructure("project-1", "Plan", "client-1"),
+            corners: [upper, junction, diagonalEndA, diagonalEndB],
+            walls: [
+                { id: "selected", start: upper, end: junction },
+                { id: "diagonal-a", start: junction, end: diagonalEndA },
+                { id: "diagonal-b", start: junction, end: diagonalEndB }
+            ]
+        };
+
+        const moved = moveStructureWallAnchored(
+            structure,
+            "selected",
+            { x: 0.5, z: 0 },
+            key => `drag:${key}`
+        );
+        const movedSegments = moved.walls.filter(wall =>
+            Math.abs(wall.start.position.x - 2.5) < 1e-8 &&
+            Math.abs(wall.end.position.x - 2.5) < 1e-8
+        );
+
+        assert.notEqual(moved, structure);
+        assert.equal(movedSegments.length, 3);
 });
 
 test("anchored wall movement keeps unattached endpoints moving and parallel anchors deterministic", () => {
@@ -1060,6 +1462,7 @@ test("anchored wall movement keeps unattached endpoints moving and parallel anch
     const second = moveStructureWallAnchored(structure, "moving", { x: 0, z: 1 });
 
     assert.deepEqual(first, second);
+    assert.equal(first, structure);
     assert.ok(first.walls.every(wall =>
         [wall.start.position, wall.end.position].every(point =>
             Number.isFinite(point.x) && Number.isFinite(point.z)
@@ -1067,6 +1470,257 @@ test("anchored wall movement keeps unattached endpoints moving and parallel anch
     ));
     assert.deepEqual(first.walls.find(wall => wall.id === "parallel-anchor").start.position, anchorEnd.position);
     assert.deepEqual(first.walls.find(wall => wall.id === "parallel-anchor").end.position, start.position);
+});
+
+test("corner endpoint projection stays on horizontal, vertical, and diagonal wall axes", () => {
+    const horizontal = {
+        id: "horizontal",
+        start: { id: "h-start", position: { x: 0, y: 0, z: 2 } },
+        end: { id: "h-end", position: { x: 4, y: 0, z: 2 } }
+    };
+    const vertical = {
+        id: "vertical",
+        start: { id: "v-start", position: { x: 3, y: 0, z: 1 } },
+        end: { id: "v-end", position: { x: 3, y: 0, z: 5 } }
+    };
+    const diagonal = {
+        id: "diagonal",
+        start: { id: "d-start", position: { x: 0, y: 0, z: 0 } },
+        end: { id: "d-end", position: { x: 3, y: 0, z: 4 } }
+    };
+
+    assert.deepEqual(
+        projectWallEndpointPosition(horizontal, "end", { x: 5, y: 0, z: 4 }),
+        { x: 5, y: 0, z: 2 }
+    );
+    assert.deepEqual(
+        projectWallEndpointPosition(vertical, "end", { x: 5, y: 0, z: 7 }),
+        { x: 3, y: 0, z: 7 }
+    );
+    const diagonalPosition = projectWallEndpointPosition(
+        diagonal,
+        "end",
+        { x: 4, y: 0, z: 3 }
+    );
+    assert.ok(Math.abs(diagonalPosition.x - 2.88) < 1e-8);
+    assert.ok(Math.abs(diagonalPosition.z - 3.84) < 1e-8);
+    assert.ok(Math.abs(
+        diagonalPosition.x * 4 - diagonalPosition.z * 3
+    ) < 1e-8);
+    assert.equal(
+        projectWallEndpointPosition(horizontal, "end", { x: -1, y: 0, z: 2 }),
+        null
+    );
+});
+
+test("selected corner exposes each connected wall without moving neighboring walls", () => {
+    const structure = {
+        ...createManagedStructure("project-1", "Plan", "client-1"),
+        corners: [
+            { id: "left", position: { x: 0, y: 0, z: 0 } },
+            { id: "junction", position: { x: 4, y: 0, z: 0 } },
+            { id: "right", position: { x: 7, y: 0, z: 0 } },
+            { id: "branch", position: { x: 4, y: 0, z: 3 } }
+        ],
+        walls: [
+            {
+                id: "selected",
+                start: { id: "left", position: { x: 0, y: 0, z: 0 } },
+                end: { id: "junction", position: { x: 4, y: 0, z: 0 } }
+            },
+            {
+                id: "continuation",
+                start: { id: "junction", position: { x: 4, y: 0, z: 0 } },
+                end: { id: "right", position: { x: 7, y: 0, z: 0 } }
+            },
+            {
+                id: "perpendicular",
+                start: { id: "junction", position: { x: 4, y: 0, z: 0 } },
+                end: { id: "branch", position: { x: 4, y: 0, z: 3 } }
+            }
+        ]
+    };
+    const connected = getWallsAtStructureCorner(structure, "junction");
+    const extended = moveStructureWallEndpoint(
+        structure,
+        "selected",
+        "end",
+        { x: 5, y: 0, z: 0 },
+        key => `endpoint:${key}`
+    );
+
+    assert.deepEqual(connected.map(wall => wall.id), [
+        "selected",
+        "continuation",
+        "perpendicular"
+    ]);
+    assert.deepEqual(
+        extended.walls.find(wall => wall.id === "continuation").start.position,
+        { x: 5, y: 0, z: 0 }
+    );
+    assert.deepEqual(
+        extended.walls.find(wall => wall.id === "continuation").end.position,
+        { x: 7, y: 0, z: 0 }
+    );
+    assert.deepEqual(
+        extended.walls.find(wall => wall.id === "perpendicular"),
+        structure.walls.find(wall => wall.id === "perpendicular")
+    );
+    assert.equal(extended.walls.find(wall => wall.id === "selected").end.position.x, 4);
+    assert.ok(extended.walls.some(wall =>
+        Math.abs(wall.start.position.x - 4) < 1e-8 &&
+        Math.abs(wall.end.position.x - 5) < 1e-8
+    ));
+    assert.equal(getWallMovementError(structure.walls, extended.walls), null);
+});
+
+test("endpoint extension and shortening always rebuild from the original drag snapshot", () => {
+    const structure = createManagedStructure("project-1", "Plan", "client-1");
+    const start = { id: "start", position: { x: 0, y: 0, z: 0 } };
+    const end = { id: "end", position: { x: 4, y: 0, z: 0 } };
+    const source = {
+        ...structure,
+        corners: [start, end],
+        walls: [{
+            id: "wall",
+            start,
+            end,
+            thickness: 0.2,
+            elevation: 0.1
+        }],
+        wallFinishes: { wall: { inside: "paint", outside: "plaster" } },
+        doors: [{
+            id: "door",
+            assetId: "door-asset",
+            wallId: "wall",
+            position: { x: 2, y: 1, z: 0 },
+            rotationY: 0,
+            width: 0.6,
+            height: 2,
+            depth: 0.1
+        }],
+        windows: [{
+            id: "window",
+            assetId: "window-asset",
+            wallId: "wall",
+            position: { x: 3, y: 1, z: 0 },
+            rotationY: 0,
+            width: 0.6,
+            height: 1,
+            depth: 0.1
+        }],
+        openings: [{
+            id: "opening",
+            wallId: "wall",
+            position: { x: 1.5, y: 1, z: 0 },
+            rotationY: 0,
+            width: 0.6,
+            height: 1,
+            depth: 0.1,
+            shape: "rectangle"
+        }]
+    };
+    const ids = new Map();
+    const idFactory = key => {
+        if (!ids.has(key)) ids.set(key, `drag:${ids.size}`);
+        return ids.get(key);
+    };
+    const moveTo = x => moveStructureWallEndpoint(
+        source,
+        "wall",
+        "end",
+        { x, y: 0, z: 0 },
+        idFactory
+    );
+    const extended = moveTo(6);
+    const farther = moveTo(8);
+    const reversed = moveTo(5);
+    const returned = moveTo(4);
+    const shortened = moveTo(2);
+
+    assert.equal(extended.walls.find(wall => wall.id === "wall").end.position.x, 6);
+    assert.equal(farther.walls.find(wall => wall.id === "wall").end.position.x, 8);
+    assert.equal(reversed.walls.find(wall => wall.id === "wall").end.position.x, 5);
+    assert.equal(returned, source);
+    assert.equal(shortened.walls.find(wall => wall.id === "wall").end.position.x, 2);
+    assert.equal(shortened.walls.length, 1);
+    assert.equal(shortened.corners.some(corner => corner.id === "end"), false);
+    assert.equal(shortened.walls.some(wall => wallLength(wall) <= 0.001), false);
+    assert.deepEqual(shortened.walls[0].thickness, 0.2);
+    assert.deepEqual(shortened.walls[0].elevation, 0.1);
+    assert.deepEqual(shortened.wallFinishes.wall, { inside: "paint", outside: "plaster" });
+    assert.equal(shortened.doors[0].position.x, 1);
+    assert.equal(shortened.windows[0].position.x, 1.5);
+    assert.equal(shortened.openings[0].position.x, 0.75);
+    assert.equal(getHostedWallElementError(shortened), null);
+    assert.deepEqual(source.walls[0].end.position, { x: 4, y: 0, z: 0 });
+
+    const historyEntry = createStructureHistoryEntry("floor-1", source, shortened);
+    const undone = undoStructureHistory(
+        [{ floorId: "floor-1", name: "1st Floor", structure: shortened }],
+        { "floor-1": [historyEntry] },
+        {},
+        "floor-1"
+    );
+    assert.deepEqual(undone.floors[0].structure, source);
+    const redone = redoStructureHistory(
+        undone.floors,
+        undone.historyByFloor,
+        undone.futureByFloor,
+        "floor-1"
+    );
+    assert.deepEqual(redone.floors[0].structure, shortened);
+});
+
+test("reversing an endpoint extension removes intersections and obsolete corners", () => {
+    const structure = createManagedStructure("project-1", "Plan", "client-1");
+    const start = { id: "start", position: { x: 0, y: 0, z: 0 } };
+    const end = { id: "end", position: { x: 4, y: 0, z: 0 } };
+    const hostStart = { id: "host-start", position: { x: 6, y: 0, z: -1 } };
+    const hostEnd = { id: "host-end", position: { x: 6, y: 0, z: 1 } };
+    const source = {
+        ...structure,
+        corners: [start, end, hostStart, hostEnd],
+        walls: [
+            { id: "selected", start, end },
+            { id: "host", start: hostStart, end: hostEnd }
+        ]
+    };
+
+    const extended = moveStructureWallEndpoint(
+        source,
+        "selected",
+        "end",
+        { x: 8, y: 0, z: 0 },
+        key => `drag:${key}`
+    );
+    const reversed = moveStructureWallEndpoint(
+        source,
+        "selected",
+        "end",
+        { x: 5, y: 0, z: 0 },
+        key => `drag:${key}`
+    );
+
+    assert.equal(extended.walls.filter(wall =>
+        wall.id === "host" || wall.id.startsWith("drag:")
+    ).length, 3);
+    assert.equal(extended.walls.some(wall =>
+        wall.start.position.x === 6 && wall.end.position.x === 6 &&
+        wall.start.position.z === 0 && wall.end.position.z === 0
+    ), false);
+    assert.equal(reversed.walls.length, 2);
+    assert.deepEqual(reversed.walls.find(wall => wall.id === "host"), source.walls[1]);
+    assert.equal(reversed.corners.some(corner =>
+        corner.position.x === 6 && corner.position.z === 0
+    ), false);
+    assert.deepEqual(reversed.walls.find(wall => wall.id === "selected").end.position, {
+        x: 5,
+        y: 0,
+        z: 0
+    });
+    assert.equal(new Set(reversed.walls.map(wall => wall.id)).size, reversed.walls.length);
+    assert.equal(reversed.walls.some(wall => wallLength(wall) <= 0.001), false);
 });
 
 test("moving an endpoint updates every connected wall and keeps the shared corner identity", () => {

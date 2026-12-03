@@ -13,7 +13,8 @@ import {
 } from "./dimensionGeometry.ts";
 import {
     moveStructureWall,
-    moveStructureWallAnchored
+    moveStructureWallAnchored,
+    moveStructureWallEndpoint
 } from "./structureGeometry.ts";
 
 function makeRegion(id, loops) {
@@ -191,7 +192,8 @@ test("wall drag dimensions show live T-junction spans and their merged total", (
         corners: [],
         doors: [],
         windows: [],
-        openings: []
+        openings: [],
+        wallFinishes: {}
     }, "selected", { x: 0, z: 0.5 });
     const movedDimensions = wallDragDims(walls, moved.walls, "selected", 0.2);
 
@@ -208,11 +210,96 @@ test("wall drag dimensions show live T-junction spans and their merged total", (
     assert.deepEqual(
         movedDimensions.filter(dimension => dimension.id.includes(":span:"))
             .map(dimension => dimension.label),
-        ["250 cm", "250 cm", "250 cm"]
+        ["200 cm", "50 cm", "250 cm", "50 cm", "250 cm"]
     );
     assert.equal(
         movedDimensions.find(dimension => dimension.id.includes(":total:")).label,
         "500 cm"
+    );
+});
+
+test("wall drag dimensions show the full selected wall after an intersection splits it", () => {
+    const walls = [
+        {
+            id: "selected",
+            start: { id: "start", position: { x: 0, y: 0, z: 0 } },
+            end: { id: "end", position: { x: 0, y: 0, z: 4 } }
+        },
+        {
+            id: "branch",
+            start: { id: "branch-start", position: { x: 0, y: 0, z: 2 } },
+            end: { id: "branch-end", position: { x: 3, y: 0, z: 2 } }
+        }
+    ];
+    const moved = moveStructureWallAnchored({
+        walls,
+        corners: [],
+        doors: [],
+        windows: [],
+        openings: [],
+        wallFinishes: {}
+    }, "selected", { x: 1, z: 0 });
+    const dimensions = wallDragDims(walls, moved.walls, "selected", 0.2);
+    const total = dimensions.find(dimension =>
+        dimension.id.startsWith("drag:selected:selected:total:")
+    );
+
+    assert.equal(moved.walls.filter(wall =>
+        Math.abs(wall.start.position.x - 1) < 1e-8 &&
+        Math.abs(wall.end.position.x - 1) < 1e-8
+    ).length, 2);
+    assert.equal(total?.label, "400 cm");
+});
+
+test("endpoint dimensions track extension, return, and shortening from one wall snapshot", () => {
+    const walls = [
+        {
+            id: "selected",
+            start: { id: "start", position: { x: 0, y: 0, z: 0 } },
+            end: { id: "end", position: { x: 4, y: 0, z: 0 } }
+        },
+        {
+            id: "host",
+            start: { id: "host-start", position: { x: 6, y: 0, z: -1 } },
+            end: { id: "host-end", position: { x: 6, y: 0, z: 1 } }
+        }
+    ];
+    const source = {
+        walls,
+        corners: [],
+        doors: [],
+        windows: [],
+        openings: [],
+        wallFinishes: {}
+    };
+    const makePreview = x => moveStructureWallEndpoint(
+        source,
+        "selected",
+        "end",
+        { x, y: 0, z: 0 },
+        key => `drag:${key}`
+    );
+    const extended = makePreview(8);
+    const returned = makePreview(4);
+    const shortened = makePreview(3);
+    const extendedDimensions = wallDragDims(walls, extended.walls, "selected", 0.2);
+    const shortenedDimensions = wallDragDims(walls, shortened.walls, "selected", 0.2);
+
+    assert.equal(
+        extendedDimensions.find(dimension => dimension.id.includes(":selected:total:"))?.label,
+        "800 cm"
+    );
+    assert.equal(returned, source);
+    assert.equal(shortened.walls.length, 2);
+    assert.deepEqual(
+        wallDims(shortened.walls.find(wall => wall.id === "selected"), 0.2)
+            .map(dimension => dimension.label),
+        ["320 cm", "320 cm"]
+    );
+    assert.deepEqual(
+        shortenedDimensions.filter(dimension => dimension.id.includes(":span:"))
+            .map(dimension => dimension.label),
+        []
     );
 });
 

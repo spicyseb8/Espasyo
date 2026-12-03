@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import {
+    AppWindow,
     ArrowUp,
     Check,
+    DoorOpen,
     Eye,
     EyeOff,
+    Frame,
     Hammer,
     Image as ImageIcon,
     Lock,
@@ -20,7 +23,7 @@ import {
 } from "lucide-react";
 import type { ManagedStructure } from "./structureTypes";
 import type { StaircaseShape, StaircaseTurnDirection } from "../../../../shared/staircaseGeometry.ts";
-import "./AdminToolDock.css";
+import "./AdminTooldock.css";
 
 export type AdminStructuralTool =
     | "select"
@@ -32,13 +35,16 @@ export type AdminStructuralTool =
     | "opening"
     | "staircase";
 
+export type BuildCategory = "openings" | "doors" | "windows";
+
 type CalibrationStep =
     | "idle"
     | "first-point"
     | "second-point"
     | "enter-measurement";
 
-type DockPopover = "blueprint" | "wall" | "build" | "stairs";
+type DockPopover = "blueprint" | "thickness" | "walltools" | "build" | "stairs";
+type ManualPopover = Exclude<DockPopover, "stairs">;
 
 interface AdminToolDockProps {
     structure: ManagedStructure;
@@ -53,6 +59,8 @@ interface AdminToolDockProps {
     measuredBlueprintLength: number | null;
     actualBlueprintLength: string;
     showWallMeasurements: boolean;
+    /** Optional status line shown in the Blueprint popover. */
+    status?: string;
     staircaseStepCount: number;
     staircaseRailings: boolean;
     staircaseShape: StaircaseShape;
@@ -68,7 +76,6 @@ interface AdminToolDockProps {
     onCalibrationCancel: () => void;
     onCalibrationLengthChange: (value: string) => void;
     onCalibrationApply: () => void;
-    onWallHeightChange: (height: number) => void;
     onWallThicknessChange: (thickness: number) => void;
     onShowWallMeasurementsChange: (show: boolean) => void;
     onConfirmLayout: () => void;
@@ -76,16 +83,20 @@ interface AdminToolDockProps {
     onStaircaseRailingsChange: (enabled: boolean) => void;
     onStaircaseShapeChange: (shape: StaircaseShape) => void;
     onStaircaseTurnDirectionChange: (direction: StaircaseTurnDirection) => void;
-    /** Content of the Build library popover. Call `close` after an asset is activated. */
-    renderBuildLibrary: (close: () => void) => ReactNode;
+    /** Content of the Build library popover for one category. Call `close` after an asset is activated. */
+    renderBuildLibrary: (category: BuildCategory, close: () => void) => ReactNode;
 }
 
-const TOOLS = [
-    { id: "select", label: "Select", icon: MousePointer2 },
-    { id: "wall", label: "Walls", icon: PenLine },
+const WALL_TOOLS = [
+    { id: "wall", label: "Draw", icon: PenLine },
     { id: "split", label: "Split", icon: Scissors },
-    { id: "room", label: "Rooms", icon: Square },
-    { id: "staircase", label: "Stairs", icon: ArrowUp }
+    { id: "room", label: "Room", icon: Square }
+] as const;
+
+const BUILD_CATEGORIES = [
+    { id: "openings", label: "Openings", icon: Frame },
+    { id: "doors", label: "Doors", icon: DoorOpen },
+    { id: "windows", label: "Windows", icon: AppWindow }
 ] as const;
 
 const STAIRCASE_SHAPES = [
@@ -201,9 +212,12 @@ function Switch({
 }
 
 /**
- * Bottom-centre tool dock. Every floor-plan tool is its own button; Blueprint,
- * Wall size and Build open a small popover above the dock, and the Stairs
- * options appear automatically while the staircase tool is active.
+ * Bottom-centre tool dock.
+ *
+ * Floor plan phase (layout not confirmed):
+ *   Select · Walls (Draw / Split / Room) · Stairs · Blueprint · Thickness · Confirm
+ * Build phase (layout confirmed):
+ *   Select · Build (Openings / Doors / Windows)
  */
 export default function AdminToolDock({
     structure,
@@ -218,6 +232,7 @@ export default function AdminToolDock({
     measuredBlueprintLength,
     actualBlueprintLength,
     showWallMeasurements,
+    status,
     staircaseStepCount,
     staircaseRailings,
     staircaseShape,
@@ -233,7 +248,6 @@ export default function AdminToolDock({
     onCalibrationCancel,
     onCalibrationLengthChange,
     onCalibrationApply,
-    onWallHeightChange,
     onWallThicknessChange,
     onShowWallMeasurementsChange,
     onConfirmLayout,
@@ -243,11 +257,25 @@ export default function AdminToolDock({
     onStaircaseTurnDirectionChange,
     renderBuildLibrary
 }: AdminToolDockProps) {
-    const [openPopover, setOpenPopover] = useState<Exclude<DockPopover, "stairs"> | null>(null);
+    const [openPopover, setOpenPopover] = useState<ManualPopover | null>(null);
+    const [buildCategory, setBuildCategory] = useState<BuildCategory | null>(null);
     const rootRef = useRef<HTMLDivElement>(null);
     const layoutLocked = structure.layoutConfirmed;
     const popover: DockPopover | null = openPopover ?? (tool === "staircase" ? "stairs" : null);
     const placingAsset = tool === "door" || tool === "window" || tool === "opening";
+
+    const activeWallTool = WALL_TOOLS.find(item => item.id === tool);
+    const WallIcon = activeWallTool?.icon ?? PenLine;
+
+    // Forget the chosen build category whenever the Build popover closes.
+    useEffect(() => {
+        if (openPopover !== "build") setBuildCategory(null);
+    }, [openPopover]);
+
+    // Once the layout is confirmed, floor-plan popovers no longer exist.
+    useEffect(() => {
+        if (layoutLocked && openPopover && openPopover !== "build") setOpenPopover(null);
+    }, [layoutLocked, openPopover]);
 
     // Dismiss popovers on outside click / Escape. Not while calibrating: the
     // user has to click the scene to pick points and the popover holds the next step.
@@ -268,7 +296,7 @@ export default function AdminToolDock({
         };
     }, [openPopover, calibrationStep]);
 
-    const togglePopover = (name: Exclude<DockPopover, "stairs">) =>
+    const togglePopover = (name: ManualPopover) =>
         setOpenPopover(current => (current === name ? null : name));
 
     const selectTool = (id: AdminStructuralTool) => {
@@ -276,9 +304,15 @@ export default function AdminToolDock({
         onToolChange(id);
     };
 
+    const confirmLayout = () => {
+        setOpenPopover(null);
+        if (tool !== "select") onToolChange("select");
+        onConfirmLayout();
+    };
+
     return (
         <div className={`admin-dock${readOnly ? " is-readonly" : ""}`} ref={rootRef}>
-            {popover === "blueprint" && (
+            {popover === "blueprint" && !layoutLocked && (
                 <section className="admin-dock-popover" aria-label="Blueprint">
                     <h3 className="admin-dock-title">Blueprint</h3>
                     {!blueprintUrl ? (
@@ -369,44 +403,26 @@ export default function AdminToolDock({
                             <p className="admin-dock-hint">Drag to move, R to rotate. Not saved with the project.</p>
                         </>
                     )}
+                    {status && <p className="admin-dock-status">{status}</p>}
                 </section>
             )}
 
-            {popover === "wall" && (
-                <section className="admin-dock-popover" aria-label="Wall size">
-                    <h3 className="admin-dock-title">Wall size</h3>
-                    <div className={layoutLocked ? "admin-dock-grid-2" : "admin-dock-grid-1"}>
-                        {layoutLocked && (
-                            <label className="admin-dock-field">
-                                <span>Height</span>
-                                <span className="admin-dock-input">
-                                    <input
-                                        type="number"
-                                        min="0.1"
-                                        step="0.1"
-                                        value={structure.wallHeight}
-                                        onChange={event => onWallHeightChange(Number(event.target.value))}
-                                        disabled
-                                    />
-                                    <small>m</small>
-                                </span>
-                            </label>
-                        )}
-                        <label className="admin-dock-field">
-                            <span>Thickness</span>
-                            <span className="admin-dock-input">
-                                <input
-                                    type="number"
-                                    min="0.05"
-                                    step="0.05"
-                                    value={structure.wallThickness}
-                                    onChange={event => onWallThicknessChange(Number(event.target.value))}
-                                    disabled={layoutLocked}
-                                />
-                                <small>m</small>
-                            </span>
-                        </label>
-                    </div>
+            {popover === "thickness" && !layoutLocked && (
+                <section className="admin-dock-popover" aria-label="Wall thickness">
+                    <h3 className="admin-dock-title">Wall thickness</h3>
+                    <label className="admin-dock-field">
+                        <span>Thickness</span>
+                        <span className="admin-dock-input">
+                            <input
+                                type="number"
+                                min="0.05"
+                                step="0.05"
+                                value={structure.wallThickness}
+                                onChange={event => onWallThicknessChange(Number(event.target.value))}
+                            />
+                            <small>m</small>
+                        </span>
+                    </label>
                     <Switch
                         label="Show measurements"
                         checked={showWallMeasurements}
@@ -415,7 +431,7 @@ export default function AdminToolDock({
                 </section>
             )}
 
-            {popover === "stairs" && (
+            {popover === "stairs" && !layoutLocked && (
                 <section className="admin-dock-popover" aria-label="Staircase options">
                     <h3 className="admin-dock-title">Staircase</h3>
                     <Segmented
@@ -456,10 +472,50 @@ export default function AdminToolDock({
                 </section>
             )}
 
-            {popover === "build" && (
-                <section className="admin-dock-popover library" aria-label="Build library">
-                    {renderBuildLibrary(() => setOpenPopover(null))}
-                </section>
+            {popover === "walltools" && !layoutLocked && (
+                <div className="admin-dock-flyout" role="group" aria-label="Wall tools">
+                    {WALL_TOOLS.map(({ id, label, icon: Icon }) => (
+                        <button
+                            key={id}
+                            type="button"
+                            className={`admin-dock-flyout-btn${tool === id ? " active" : ""}`}
+                            aria-pressed={tool === id}
+                            title={label}
+                            onClick={() => selectTool(id)}
+                        >
+                            <Icon size={18} aria-hidden="true" />
+                            <span>{label}</span>
+                        </button>
+                    ))}
+                </div>
+            )}
+
+            {popover === "build" && layoutLocked && (
+                <>
+                    {buildCategory && (
+                        <section
+                            className="admin-dock-popover library"
+                            aria-label={`${buildCategory} library`}
+                        >
+                            {renderBuildLibrary(buildCategory, () => setOpenPopover(null))}
+                        </section>
+                    )}
+                    <div className="admin-dock-flyout" role="group" aria-label="Build categories">
+                        {BUILD_CATEGORIES.map(({ id, label, icon: Icon }) => (
+                            <button
+                                key={id}
+                                type="button"
+                                className={`admin-dock-flyout-btn${buildCategory === id ? " active" : ""}`}
+                                aria-pressed={buildCategory === id}
+                                title={label}
+                                onClick={() => setBuildCategory(current => (current === id ? null : id))}
+                            >
+                                <Icon size={18} aria-hidden="true" />
+                                <span>{label}</span>
+                            </button>
+                        ))}
+                    </div>
+                </>
             )}
 
             <div
@@ -468,53 +524,60 @@ export default function AdminToolDock({
                 aria-label={layoutLocked ? "3D editor tools" : "2D floor plan tools"}
                 data-workspace={layoutLocked ? "3d" : "2d"}
             >
-                {layoutLocked && (
+                <DockButton
+                    label="Select"
+                    icon={<MousePointer2 size={20} />}
+                    active={tool === "select"}
+                    onClick={() => selectTool("select")}
+                />
+
+                {!layoutLocked ? (
                     <>
-                        {TOOLS.map(({ id, label, icon: Icon }) => (
-                            <DockButton
-                                key={id}
-                                label={label}
-                                icon={<Icon size={20} />}
-                                active={tool === id}
-                                onClick={() => selectTool(id)}
-                            />
-                        ))}
+                        <DockButton
+                            label="Walls"
+                            icon={<WallIcon size={20} />}
+                            active={Boolean(activeWallTool) || popover === "walltools"}
+                            expanded={popover === "walltools"}
+                            onClick={() => togglePopover("walltools")}
+                        />
+                        <DockButton
+                            label="Stairs"
+                            icon={<ArrowUp size={20} />}
+                            active={tool === "staircase"}
+                            onClick={() => selectTool("staircase")}
+                        />
                         <span className="admin-dock-sep" aria-hidden="true" />
-                    </>
-                )}
-                <DockButton
-                    label="Blueprint"
-                    icon={<ImageIcon size={20} />}
-                    active={popover === "blueprint"}
-                    expanded={popover === "blueprint"}
-                    onClick={() => togglePopover("blueprint")}
-                />
-                <DockButton
-                    label="Wall size"
-                    icon={<SlidersHorizontal size={20} />}
-                    active={popover === "wall"}
-                    expanded={popover === "wall"}
-                    onClick={() => togglePopover("wall")}
-                />
-                <span className="admin-dock-sep" aria-hidden="true" />
-                <DockButton
-                    label="Build"
-                    icon={<Hammer size={20} />}
-                    active={popover === "build" || placingAsset}
-                    expanded={popover === "build"}
-                    onClick={() => togglePopover("build")}
-                />
-                {!layoutLocked && (
-                    <>
+                        <DockButton
+                            label="Blueprint"
+                            icon={<ImageIcon size={20} />}
+                            active={popover === "blueprint"}
+                            expanded={popover === "blueprint"}
+                            onClick={() => togglePopover("blueprint")}
+                        />
+                        <DockButton
+                            label="Thickness"
+                            icon={<SlidersHorizontal size={20} />}
+                            active={popover === "thickness"}
+                            expanded={popover === "thickness"}
+                            onClick={() => togglePopover("thickness")}
+                        />
                         <span className="admin-dock-sep" aria-hidden="true" />
                         <DockButton
                             label="Confirm layout"
                             icon={<Check size={20} />}
                             variant="confirm"
-                            onClick={() => {
-                                setOpenPopover(null);
-                                onConfirmLayout();
-                            }}
+                            onClick={confirmLayout}
+                        />
+                    </>
+                ) : (
+                    <>
+                        <span className="admin-dock-sep" aria-hidden="true" />
+                        <DockButton
+                            label="Build"
+                            icon={<Hammer size={20} />}
+                            active={popover === "build" || placingAsset}
+                            expanded={popover === "build"}
+                            onClick={() => togglePopover("build")}
                         />
                     </>
                 )}
