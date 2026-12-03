@@ -46,6 +46,7 @@ import AdminToolDock from "./Admintooldock";
 import type { AdminStructuralTool } from "./Admintooldock";
 import AdminFloorRail from "./Adminfloorrail";
 import AdminStructureScene from "./AdminStructureScene";
+import AdminFloorPlan2D from "./AdminFloorPlan2D";
 import DeletedAssetsReminder from "@/components/project-loader/DeletedAssetsReminder";
 import { useDeletedProjectAssets } from "@/components/project-loader/useDeletedProjectAssets";
 import {
@@ -62,6 +63,7 @@ import {
     findOrCreateCorner,
     hasPartialPolygonOverlap,
     getRoomPreviewGeometry,
+    removeStructureWalls,
     resolveWallDrawingPoint,
     snapToCorner,
     snapToGrid,
@@ -2254,20 +2256,49 @@ export default function AdminStructuralEditor() {
 
     const removeSelectedWall = () => {
         if (!structure || !selectedWallId || structure.layoutConfirmed) return;
-        commit({
-            ...structure,
-            walls: structure.walls.filter(wall => wall.id !== selectedWallId),
-            corners: structure.corners.filter(corner =>
-                structure.walls.some(wall =>
-                    wall.id !== selectedWallId &&
-                    (wall.start.id === corner.id || wall.end.id === corner.id)
-                )
-            ),
-            doors: structure.doors.filter(door => door.wallId !== selectedWallId),
-            windows: structure.windows.filter(window => window.wallId !== selectedWallId),
-            openings: structure.openings.filter(opening => opening.wallId !== selectedWallId)
-        });
+        removeWalls([selectedWallId]);
+    };
+
+    const removeWalls = (wallIds: string[]) => {
+        if (!structure || structure.layoutConfirmed || wallIds.length === 0) return;
+        const removal = removeStructureWalls(structure, wallIds);
+        if (
+            (removal.attachedElementCount > 0 || removal.wallFinishCount > 0) &&
+            !window.confirm(
+                `Deleting these walls will also remove ${removal.attachedElementCount} attached door, window, or opening element${removal.attachedElementCount === 1 ? "" : "s"} and ${removal.wallFinishCount} wall finish assignment${removal.wallFinishCount === 1 ? "" : "s"}. Continue?`
+            )
+        ) return;
+        if (!commitFloorPlanEdit(removal.structure, structure)) return;
         setSelectedWallId(null);
+        setStatus("Selected wall geometry removed.");
+    };
+
+    const commitFloorPlanEdit = (next: ManagedStructure, previous: ManagedStructure): boolean => {
+        if (isReadOnly || structure !== previous) return false;
+        const previousRegions = getManagedFloorRegions(previous);
+        const nextRegions = getManagedFloorRegions(next);
+        for (const stair of previous.stairs) {
+            const previousError = validateStaircaseFootprint(
+                stair,
+                previous.walls,
+                previousRegions,
+                stair.id,
+                previous.stairs
+            );
+            const nextError = validateStaircaseFootprint(
+                stair,
+                next.walls,
+                nextRegions,
+                stair.id,
+                next.stairs
+            );
+            if (!previousError && nextError) {
+                setStatus(`Wall edit rejected because it invalidates a staircase: ${nextError}`);
+                return false;
+            }
+        }
+        commit(next);
+        return true;
         setSelectedRegionId(null);
         setSelectedStructureElement(null);
         setPendingWallStart(null);
@@ -3094,114 +3125,186 @@ export default function AdminStructuralEditor() {
             )}
             <main className="admin-editor-main" aria-label="Structural editing scene">
                 {structure && (
-                    <AdminStructureScene
-                        structure={structure}
-                        floorId={activeFloorId ?? ""}
-                        blueprintUrl={blueprintUrl}
-                        blueprintLocked={blueprintLocked}
-                        blueprintVisible={blueprintVisible}
-                        blueprintOpacity={blueprintOpacity}
-                        blueprintWidth={blueprintWidth}
-                        blueprintAspectRatio={blueprintAspectRatio}
-                        blueprintPosition={blueprintPosition}
-                        blueprintRotation={blueprintRotation}
-                        blueprintCalibrationActive={calibrationStep !== "idle"}
-                        calibrationLine={
-                            calibrationStep === "second-point" &&
-                            calibrationPoints[0] &&
-                            calibrationLineEnd
-                                ? {
-                                    start: new Vector3(calibrationPoints[0].x, 0.04, calibrationPoints[0].y),
-                                    end: new Vector3(calibrationLineEnd.x, 0.04, calibrationLineEnd.y)
+                    structure.layoutConfirmed ? (
+                        <AdminStructureScene
+                            structure={structure}
+                            floorId={activeFloorId ?? ""}
+                            blueprintUrl={blueprintUrl}
+                            blueprintLocked={blueprintLocked}
+                            blueprintVisible={blueprintVisible}
+                            blueprintOpacity={blueprintOpacity}
+                            blueprintWidth={blueprintWidth}
+                            blueprintAspectRatio={blueprintAspectRatio}
+                            blueprintPosition={blueprintPosition}
+                            blueprintRotation={blueprintRotation}
+                            blueprintCalibrationActive={calibrationStep !== "idle"}
+                            calibrationLine={
+                                calibrationStep === "second-point" &&
+                                calibrationPoints[0] &&
+                                calibrationLineEnd
+                                    ? {
+                                        start: new Vector3(calibrationPoints[0].x, 0.04, calibrationPoints[0].y),
+                                        end: new Vector3(calibrationLineEnd.x, 0.04, calibrationLineEnd.y)
+                                    }
+                                    : null
+                            }
+                            onBlueprintPositionChange={setBlueprintPosition}
+                            onBlueprintRotationChange={setBlueprintRotation}
+                            selectedWallId={selectedWallId}
+                            selectedRegionId={selectedRegionId}
+                            selectionEnabled={tool === "select" && calibrationStep === "idle"}
+                            onFloorSelect={regionId => {
+                                setSelectedStructureElement(null);
+                                setSelectedWallId(null);
+                                setSelectedRegionId(regionId);
+                            }}
+                            wallPreview={wallPreview}
+                            wallGuides={wallGuides}
+                            showWallMeasurements={showWallMeasurements}
+                            roomPreview={roomPreview}
+                            buildElementAsset={activeBuildAsset}
+                            buildElementPlacement={buildElementPlacement}
+                            onAssetModelBounds={handleAssetModelBounds}
+                            drawingActive={
+                                (tool === "wall" && pendingWallStart !== null) ||
+                                (tool === "room" && pendingRoomStart !== null)
+                            }
+                            placementActive={activeBuildAsset !== null || tool === "staircase"}
+                            staircaseDrawingActive={tool === "staircase"}
+                            staircaseDrawingPhase={staircaseDrawingPhase}
+                            onCancelDrawing={cancelDrawing}
+                            onCancelPlacement={cancelBuildPlacement}
+                            onScenePoint={(point, snapCornerId, referencePoint) =>
+                                handleScenePoint(point, null, snapCornerId, referencePoint)
+                            }
+                            onScenePointerMove={handleScenePointerMove}
+                            onStaircaseFloorPointerMove={handleStaircaseFloorPointerMove}
+                            onStaircaseFloorClick={handleStaircaseFloorClick}
+                            onWallClick={handleWallClick}
+                            onDoorSelect={id => selectStructureElement("door", id)}
+                            onWindowSelect={id => selectStructureElement("window", id)}
+                            onStaircaseSelect={selectStaircase}
+                            onStaircaseLandingSelect={selectStaircaseLanding}
+                            staircasePreview={staircasePreview}
+                            staircaseFootprint={staircaseFootprint}
+                            landingPreview={landingPreview}
+                            selectedElement={activeElementPlacement || activeStaircasePlacement
+                                ? null
+                                : selectedStructureElement}
+                            onMoveSelectedElement={() => beginSelectedPlacement("move")}
+                            onDuplicateSelectedElement={() => beginSelectedPlacement("duplicate")}
+                            onRemoveSelectedElement={removeSelectedElement}
+                            hiddenDoorId={
+                                movePreviewReady &&
+                                buildElementPlacement &&
+                                activeElementPlacement?.action === "move" &&
+                                activeElementPlacement.kind === "door"
+                                    ? activeElementPlacement.source.id
+                                    : null
+                            }
+                            hiddenWindowId={
+                                movePreviewReady &&
+                                buildElementPlacement &&
+                                activeElementPlacement?.action === "move" &&
+                                activeElementPlacement.kind === "window"
+                                    ? activeElementPlacement.source.id
+                                    : null
+                            }
+                            hiddenStaircaseId={
+                                staircasePointer &&
+                                activeStaircasePlacement?.kind === "staircase" &&
+                                activeStaircasePlacement.action === "move"
+                                    ? activeStaircasePlacement.source.id
+                                    : null
+                            }
+                            hiddenLandingId={
+                                staircasePointer && activeStaircasePlacement?.kind === "landing"
+                                    ? activeStaircasePlacement.source.id
+                                    : null
+                            }
+                            movingElement={
+                                activeElementPlacement?.action === "move"
+                                    ? {
+                                        kind: activeElementPlacement.kind,
+                                        id: activeElementPlacement.source.id
+                                    }
+                                    : null
+                            }
+                            onBuildElementPreviewReady={handleBuildElementPreviewReady}
+                        />
+                    ) : (
+                        <AdminFloorPlan2D
+                            key={activeFloorId ?? "unselected-floor"}
+                            structure={structure}
+                            regions={geometry.regions}
+                            tool={tool}
+                            selectedWallId={selectedWallId}
+                            readOnly={isReadOnly}
+                            blueprintUrl={blueprintUrl}
+                            blueprintLocked={blueprintLocked}
+                            blueprintVisible={blueprintVisible}
+                            blueprintOpacity={blueprintOpacity}
+                            blueprintPosition={blueprintPosition}
+                            blueprintRotation={blueprintRotation}
+                            blueprintWidth={blueprintWidth}
+                            blueprintAspectRatio={blueprintAspectRatio}
+                            calibrationStep={calibrationStep}
+                            calibrationPoints={calibrationPoints}
+                            calibrationLineEnd={calibrationLineEnd}
+                            staircaseDimensions={{
+                                ...staircaseDimensions,
+                                totalRise: structure.wallHeight
+                            }}
+                            onToolChange={handleToolChange}
+                            onSelectWall={wallId => {
+                                setSelectedStructureElement(null);
+                                setSelectedWallId(wallId);
+                                setSelectedRegionId(null);
+                            }}
+                            onCommit={commitFloorPlanEdit}
+                            onDeleteWalls={removeWalls}
+                            onPlaceStaircase={(candidate, dimensions, regionId) => {
+                                staircaseCommitRef.current = false;
+                                placeStaircase(candidate, {
+                                    ...dimensions,
+                                    treadThickness: dimensions.treadThickness ?? 0.04,
+                                    railings: dimensions.railings ?? true,
+                                    shape: dimensions.shape ?? "straight",
+                                    turnDirection: dimensions.turnDirection ?? "left"
+                                }, true, regionId);
+                            }}
+                            onUndo={undo}
+                            onRedo={redo}
+                            onStatus={setStatus}
+                            onBlueprintPositionChange={setBlueprintPosition}
+                            onBlueprintRotationChange={setBlueprintRotation}
+                            onCalibrationPoint={point => {
+                                if (calibrationStep === "first-point") {
+                                    setCalibrationPoints([point]);
+                                    setCalibrationLineEnd(null);
+                                    setCalibrationStep("second-point");
+                                    setStatus("First calibration point selected. Choose the second point.");
+                                    return;
                                 }
-                                : null
-                        }
-                        onBlueprintPositionChange={setBlueprintPosition}
-                        onBlueprintRotationChange={setBlueprintRotation}
-                        selectedWallId={selectedWallId}
-                        selectedRegionId={selectedRegionId}
-                        selectionEnabled={tool === "select" && calibrationStep === "idle"}
-                        onFloorSelect={regionId => {
-                            setSelectedStructureElement(null);
-                            setSelectedWallId(null);
-                            setSelectedRegionId(regionId);
-                        }}
-                        wallPreview={wallPreview}
-                        wallGuides={wallGuides}
-                        showWallMeasurements={showWallMeasurements}
-                        roomPreview={roomPreview}
-                        buildElementAsset={activeBuildAsset}
-                        buildElementPlacement={buildElementPlacement}
-                        onAssetModelBounds={handleAssetModelBounds}
-                        drawingActive={
-                            (tool === "wall" && pendingWallStart !== null) ||
-                            (tool === "room" && pendingRoomStart !== null)
-                        }
-                        placementActive={activeBuildAsset !== null || tool === "staircase"}
-                        staircaseDrawingActive={
-                            tool === "staircase"
-                        }
-                        staircaseDrawingPhase={staircaseDrawingPhase}
-                        onCancelDrawing={cancelDrawing}
-                        onCancelPlacement={cancelBuildPlacement}
-                        onScenePoint={(point, snapCornerId, referencePoint) =>
-                            handleScenePoint(point, null, snapCornerId, referencePoint)
-                        }
-                        onScenePointerMove={handleScenePointerMove}
-                        onStaircaseFloorPointerMove={handleStaircaseFloorPointerMove}
-                        onStaircaseFloorClick={handleStaircaseFloorClick}
-                        onWallClick={handleWallClick}
-                        onDoorSelect={id => selectStructureElement("door", id)}
-                        onWindowSelect={id => selectStructureElement("window", id)}
-                        onStaircaseSelect={selectStaircase}
-                        onStaircaseLandingSelect={selectStaircaseLanding}
-                        staircasePreview={staircasePreview}
-                        staircaseFootprint={staircaseFootprint}
-                        landingPreview={landingPreview}
-                        selectedElement={activeElementPlacement || activeStaircasePlacement
-                            ? null
-                            : selectedStructureElement}
-                        onMoveSelectedElement={() => beginSelectedPlacement("move")}
-                        onDuplicateSelectedElement={() => beginSelectedPlacement("duplicate")}
-                        onRemoveSelectedElement={removeSelectedElement}
-                        hiddenDoorId={
-                            movePreviewReady &&
-                            buildElementPlacement &&
-                            activeElementPlacement?.action === "move" &&
-                            activeElementPlacement.kind === "door"
-                                ? activeElementPlacement.source.id
-                                : null
-                        }
-                        hiddenWindowId={
-                            movePreviewReady &&
-                            buildElementPlacement &&
-                            activeElementPlacement?.action === "move" &&
-                            activeElementPlacement.kind === "window"
-                                ? activeElementPlacement.source.id
-                                : null
-                        }
-                        hiddenStaircaseId={
-                            staircasePointer &&
-                            activeStaircasePlacement?.kind === "staircase" &&
-                            activeStaircasePlacement.action === "move"
-                                ? activeStaircasePlacement.source.id
-                                : null
-                        }
-                        hiddenLandingId={
-                            staircasePointer && activeStaircasePlacement?.kind === "landing"
-                                ? activeStaircasePlacement.source.id
-                                : null
-                        }
-                        movingElement={
-                            activeElementPlacement?.action === "move"
-                                ? {
-                                    kind: activeElementPlacement.kind,
-                                    id: activeElementPlacement.source.id
+                                if (calibrationStep === "second-point") {
+                                    const first = calibrationPoints[0];
+                                    if (!first) return;
+                                    const measured = distanceBetween2D(first, point);
+                                    if (measured <= 0) {
+                                        setStatus("Choose two different blueprint points.");
+                                        return;
+                                    }
+                                    setCalibrationPoints([...calibrationPoints, point]);
+                                    setCalibrationLineEnd(null);
+                                    setMeasuredBlueprintLength(measured);
+                                    setCalibrationStep("enter-measurement");
+                                    setStatus("Enter the real-world distance between the selected points.");
                                 }
-                                : null
-                        }
-                        onBuildElementPreviewReady={handleBuildElementPreviewReady}
-                    />
+                            }}
+                            onCalibrationMove={setCalibrationLineEnd}
+                            onCalibrationCancel={cancelCalibration}
+                        />
+                    )
                 )}
             </main>
             {structure && (

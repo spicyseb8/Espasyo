@@ -446,6 +446,210 @@ export function wallSurfaceArea(wall: StructureWall, height: number): number {
     return wallLength(wall) * height;
 }
 
+export function getHostedWallElementError(structure: ManagedStructure): string | null {
+    const wallsById = new Map(structure.walls.map(wall => [wall.id, wall]));
+    const collections = [
+        ["Door", structure.doors],
+        ["Window", structure.windows],
+        ["Opening", structure.openings]
+    ] as const;
+    for (const [label, elements] of collections) {
+        for (const element of elements) {
+            const wall = wallsById.get(element.wallId);
+            if (!wall) return `${label.toLowerCase()} ${element.id} references a missing wall.`;
+            const length = wallLength(wall);
+            const dx = wall.end.position.x - wall.start.position.x;
+            const dz = wall.end.position.z - wall.start.position.z;
+            const t = length === 0
+                ? 0
+                : Math.max(0, Math.min(1,
+                    ((element.position.x - wall.start.position.x) * dx +
+                        (element.position.z - wall.start.position.z) * dz) / (length * length)
+                ));
+            const width = "wallWidth" in element && element.wallWidth
+                ? element.wallWidth
+                : element.width;
+            if (
+                !Number.isFinite(width) ||
+                width <= 0 ||
+                length + 0.001 < width ||
+                t * length < width / 2 - 0.001 ||
+                (1 - t) * length < width / 2 - 0.001
+            ) {
+                return `${label} ${element.id} no longer fits on its host wall.`;
+            }
+        }
+    }
+    return null;
+}
+
+export function removeStructureWalls(
+    structure: ManagedStructure,
+    wallIds: string[]
+): { structure: ManagedStructure; attachedElementCount: number; wallFinishCount: number } {
+    const removedIds = new Set(wallIds);
+    const attachedElementCount = [
+        ...structure.doors.filter(item => removedIds.has(item.wallId)),
+        ...structure.windows.filter(item => removedIds.has(item.wallId)),
+        ...structure.openings.filter(item => removedIds.has(item.wallId))
+    ].length;
+    const wallFinishCount = wallIds.filter(wallId => structure.wallFinishes[wallId] !== undefined).length;
+    const walls = structure.walls.filter(wall => !removedIds.has(wall.id));
+    const usedCornerIds = new Set(walls.flatMap(wall => [wall.start.id, wall.end.id]));
+    const wallFinishes = { ...structure.wallFinishes };
+    for (const wallId of removedIds) delete wallFinishes[wallId];
+    return {
+        attachedElementCount,
+        wallFinishCount,
+        structure: {
+            ...structure,
+            walls,
+            corners: structure.corners.filter(corner => usedCornerIds.has(corner.id)),
+            doors: structure.doors.filter(item => !removedIds.has(item.wallId)),
+            windows: structure.windows.filter(item => !removedIds.has(item.wallId)),
+            openings: structure.openings.filter(item => !removedIds.has(item.wallId)),
+            wallFinishes
+        }
+    };
+}
+
+export function moveStructureWall(
+    structure: ManagedStructure,
+    wallId: string,
+    delta: { x: number; z: number }
+): ManagedStructure {
+    const wall = structure.walls.find(item => item.id === wallId);
+    if (!wall) return structure;
+    return moveStructureWalls(structure, [wallId], delta);
+}
+
+export function moveStructureWalls(
+    structure: ManagedStructure,
+    wallIds: string[],
+    delta: { x: number; z: number }
+): ManagedStructure {
+    const selected = structure.walls.filter(wall => wallIds.includes(wall.id));
+    const deltas = new Map<string, { x: number; z: number }>();
+    for (const wall of selected) {
+        deltas.set(wall.start.id, delta);
+        deltas.set(wall.end.id, delta);
+    }
+    return deltas.size > 0 ? moveStructureCorners(structure, deltas) : structure;
+}
+
+export function moveStructureCorner(
+    structure: ManagedStructure,
+    cornerId: string,
+    position: Point3
+): ManagedStructure {
+    const corner = structure.corners.find(item => item.id === cornerId) ??
+        structure.walls.flatMap(wall => [wall.start, wall.end]).find(item => item.id === cornerId);
+    if (!corner) return structure;
+    return moveStructureCorners(structure, new Map([[
+        cornerId,
+        { x: position.x - corner.position.x, z: position.z - corner.position.z }
+    ]]));
+}
+
+function moveStructureCorners(
+    structure: ManagedStructure,
+    deltas: Map<string, { x: number; z: number }>
+): ManagedStructure {
+    const movePoint = (point: Point3, id: string): Point3 => {
+        const delta = deltas.get(id);
+        return delta ? { ...point, x: point.x + delta.x, z: point.z + delta.z } : point;
+    };
+    const cornerById = new Map<string, StructureCorner>();
+    for (const corner of [
+        ...structure.corners,
+        ...structure.walls.flatMap(wall => [wall.start, wall.end])
+    ]) {
+        if (!cornerById.has(corner.id)) {
+            cornerById.set(corner.id, {
+                ...corner,
+                position: movePoint(corner.position, corner.id)
+            });
+        }
+    }
+    const idRemap = new Map<string, string>();
+    for (const cornerId of deltas.keys()) {
+        const moved = cornerById.get(cornerId);
+        if (!moved) continue;
+        const target = [...cornerById.values()].find(corner =>
+            corner.id !== cornerId &&
+            !deltas.has(corner.id) &&
+            Math.hypot(
+                corner.position.x - moved.position.x,
+                corner.position.z - moved.position.z
+            ) <= 0.001
+        );
+        if (target) idRemap.set(cornerId, target.id);
+    }
+    const resolveCorner = (id: string, position: Point3) => {
+        const resolvedId = idRemap.get(id) ?? id;
+        const resolved = cornerById.get(resolvedId);
+        return {
+            id: resolvedId,
+            position: resolved ? { ...resolved.position } : movePoint(position, id)
+        };
+    };
+    const walls = structure.walls.map(wall => ({
+        ...wall,
+        start: resolveCorner(wall.start.id, wall.start.position),
+        end: resolveCorner(wall.end.id, wall.end.position)
+    }));
+    const originalWalls = new Map(structure.walls.map(wall => [wall.id, wall]));
+    const nextWalls = new Map(walls.map(wall => [wall.id, wall]));
+    const moveHostedElements = <T extends { wallId: string; position: Point3 }>(elements: T[]): T[] =>
+        elements.map(element => {
+            const previousWall = originalWalls.get(element.wallId);
+            const nextWall = nextWalls.get(element.wallId);
+            if (!previousWall || !nextWall) return element;
+            const startDelta = deltas.get(previousWall.start.id) ?? { x: 0, z: 0 };
+            const endDelta = deltas.get(previousWall.end.id) ?? { x: 0, z: 0 };
+            if (startDelta.x === 0 && startDelta.z === 0 && endDelta.x === 0 && endDelta.z === 0) {
+                return element;
+            }
+            const dx = previousWall.end.position.x - previousWall.start.position.x;
+            const dz = previousWall.end.position.z - previousWall.start.position.z;
+            const lengthSquared = dx * dx + dz * dz;
+            const t = lengthSquared === 0
+                ? 0
+                : Math.max(0, Math.min(1,
+                    ((element.position.x - previousWall.start.position.x) * dx +
+                        (element.position.z - previousWall.start.position.z) * dz) / lengthSquared
+                ));
+            const previousAngle = Math.atan2(dz, dx);
+            const nextAngle = Math.atan2(
+                nextWall.end.position.z - nextWall.start.position.z,
+                nextWall.end.position.x - nextWall.start.position.x
+            );
+            const rotationUpdate = "rotationY" in element && typeof element.rotationY === "number"
+                ? { rotationY: element.rotationY - (nextAngle - previousAngle) }
+                : {};
+            return {
+                ...element,
+                ...rotationUpdate,
+                position: {
+                    ...element.position,
+                    x: element.position.x + startDelta.x * (1 - t) + endDelta.x * t,
+                    z: element.position.z + startDelta.z * (1 - t) + endDelta.z * t
+                }
+            };
+        });
+
+    return {
+        ...structure,
+        corners: structure.corners
+            .map(corner => resolveCorner(corner.id, corner.position))
+            .filter((corner, index, list) => list.findIndex(item => item.id === corner.id) === index),
+        walls,
+        doors: moveHostedElements(structure.doors),
+        windows: moveHostedElements(structure.windows),
+        openings: moveHostedElements(structure.openings)
+    };
+}
+
 export function addWallSegmentToStructure(
     structure: ManagedStructure,
     startCorner: StructureCorner,

@@ -9,10 +9,15 @@ import {
     getExteriorWallOutline,
     findOrCreateCorner,
     findNearestWallEndpoint,
+    getHostedWallElementError,
     getRoomPreviewGeometry,
     findSegmentIntersections,
     hasPartialPolygonOverlap,
+    moveStructureCorner,
+    moveStructureWall,
+    moveStructureWalls,
     mergeCollinearWalls,
+    removeStructureWalls,
     resolveWallDrawingPoint,
     removeDuplicateWalls,
     snap90Degrees,
@@ -21,6 +26,11 @@ import {
     wallSurfaceArea
 } from "./structureGeometry.ts";
 import { createManagedStructure } from "./structureTypes.ts";
+import {
+    createStructureHistoryEntry,
+    redoStructureHistory,
+    undoStructureHistory
+} from "./staircaseHistory.ts";
 import { calculateBuildElementPlacement } from "./buildElementPlacement.ts";
 import { solveRegions } from "../project-loader/engine/regions/RegionSolver.ts";
 import { createAdminFloorGeometry } from "../project-loader/loader-components/floorGeometry.ts";
@@ -210,6 +220,168 @@ test("wall surface area uses endpoint distance and wall height", () => {
         end: { id: "b", position: { x: 3, y: 0, z: 4 } }
     };
     assert.equal(wallSurfaceArea(wall, 2.5), 12.5);
+});
+
+test("moving a wall preserves connected geometry and hosted element positions", () => {
+    let structure = createManagedStructure("project-1", "Plan", "client-1");
+    const start = { id: "a", position: { x: 0, y: 0, z: 0 } };
+    const shared = { id: "b", position: { x: 4, y: 0, z: 0 } };
+    const far = { id: "c", position: { x: 4, y: 0, z: 3 } };
+    structure = {
+        ...structure,
+        corners: [start, shared, far],
+        walls: [
+            { id: "first", start, end: shared },
+            { id: "second", start: shared, end: far }
+        ],
+        doors: [{
+            id: "door",
+            assetId: "asset",
+            wallId: "first",
+            position: { x: 2, y: 1, z: 0 },
+            rotationY: 0,
+            width: 0.9,
+            height: 2,
+            depth: 0.15
+        }],
+        windows: [],
+        openings: [{
+            id: "opening",
+            wallId: "first",
+            position: { x: 3, y: 1, z: 0 },
+            rotationY: 0,
+            width: 1,
+            height: 1,
+            depth: 0.15,
+            shape: "rectangle"
+        }],
+        wallFinishes: { first: { inside: "paint" } }
+    };
+
+    const moved = moveStructureWall(structure, "first", { x: 0, z: 2 });
+    assert.deepEqual(moved.walls[0].start.position, { x: 0, y: 0, z: 2 });
+    assert.deepEqual(moved.walls[0].end.position, { x: 4, y: 0, z: 2 });
+    assert.deepEqual(moved.walls[1].start.position, { x: 4, y: 0, z: 2 });
+    assert.deepEqual(moved.doors[0].position, { x: 2, y: 1, z: 2 });
+    assert.deepEqual(moved.openings[0].position, { x: 3, y: 1, z: 2 });
+    assert.deepEqual(moved.wallFinishes, structure.wallFinishes);
+    assert.deepEqual(structure.doors[0].position, { x: 2, y: 1, z: 0 });
+    assert.equal(getHostedWallElementError(moved), null);
+
+    const shortened = moveStructureCorner(structure, "b", { x: 0.5, y: 0, z: 0 });
+    assert.match(getHostedWallElementError(shortened), /no longer fits/);
+});
+
+test("moving an endpoint updates every connected wall and keeps the shared corner identity", () => {
+    let structure = createManagedStructure("project-1", "Plan", "client-1");
+    const a = { id: "a", position: { x: 0, y: 0, z: 0 } };
+    const shared = { id: "shared", position: { x: 2, y: 0, z: 0 } };
+    const b = { id: "b", position: { x: 2, y: 0, z: 2 } };
+    structure = {
+        ...structure,
+        corners: [a, shared, b],
+        walls: [
+            { id: "first", start: a, end: shared },
+            { id: "second", start: shared, end: b }
+        ],
+        doors: [{
+            id: "door",
+            assetId: "asset",
+            wallId: "first",
+            position: { x: 1, y: 1, z: 0 },
+            rotationY: 0,
+            width: 0.9,
+            height: 2,
+            depth: 0.15
+        }]
+    };
+
+    const moved = moveStructureCorner(structure, "shared", { x: 3, y: 0, z: 1 });
+    assert.deepEqual(moved.walls[0].end.position, { x: 3, y: 0, z: 1 });
+    assert.deepEqual(moved.walls[1].start.position, { x: 3, y: 0, z: 1 });
+    assert.equal(moved.walls[0].end.id, moved.walls[1].start.id);
+    assert.deepEqual(moved.doors[0].position, { x: 1.5, y: 1, z: 0.5 });
+    assert.ok(Math.abs(moved.doors[0].rotationY + Math.atan2(1, 3)) < 1e-8);
+
+    const movedTogether = moveStructureWalls(structure, ["first", "second"], { x: 1, z: -1 });
+    assert.deepEqual(movedTogether.corners.find(corner => corner.id === "shared").position, {
+        x: 3,
+        y: 0,
+        z: -1
+    });
+
+    test("moving an endpoint onto another endpoint merges their corner identity", () => {
+        let structure = createManagedStructure("project-1", "Plan", "client-1");
+        const a = { id: "a", position: { x: 0, y: 0, z: 0 } };
+        const b = { id: "b", position: { x: 2, y: 0, z: 0 } };
+        const c = { id: "c", position: { x: 4, y: 0, z: 0 } };
+        structure = {
+            ...structure,
+            corners: [a, b, c],
+            walls: [
+                { id: "first", start: a, end: b },
+                { id: "second", start: c, end: { id: "d", position: { x: 4, y: 0, z: 2 } } }
+            ]
+        };
+
+        const moved = moveStructureCorner(structure, "b", c.position);
+        assert.equal(moved.walls[0].end.id, "c");
+        assert.deepEqual(moved.walls[0].end.position, c.position);
+        assert.equal(moved.corners.some(corner => corner.id === "b"), false);
+    });
+
+    test("wall deletion returns attached data for confirmation and removes all references atomically", () => {
+        let structure = createManagedStructure("project-1", "Plan", "client-1");
+        const start = { id: "a", position: { x: 0, y: 0, z: 0 } };
+        const end = { id: "b", position: { x: 2, y: 0, z: 0 } };
+        structure = {
+            ...structure,
+            corners: [start, end],
+            walls: [{ id: "wall", start, end }],
+            doors: [{ id: "door", assetId: "asset", wallId: "wall", position: { x: 1, y: 1, z: 0 }, rotationY: 0, width: 1, height: 2, depth: 0.1 }],
+            windows: [],
+            openings: [],
+            wallFinishes: { wall: { inside: "paint" } }
+        };
+
+        const result = removeStructureWalls(structure, ["wall"]);
+        assert.equal(result.attachedElementCount, 1);
+        assert.equal(result.wallFinishCount, 1);
+        assert.equal(result.structure.walls.length, 0);
+        assert.equal(result.structure.corners.length, 0);
+        assert.equal(result.structure.doors.length, 0);
+        assert.equal(result.structure.wallFinishes.wall, undefined);
+        assert.equal(structure.doors.length, 1);
+    });
+
+    test("wall geometry snapshots undo and redo through the existing structure history", () => {
+        let structure = createManagedStructure("project-1", "Plan", "client-1");
+        const start = { id: "a", position: { x: 0, y: 0, z: 0 } };
+        const end = { id: "b", position: { x: 2, y: 0, z: 0 } };
+        structure = { ...structure, corners: [start, end], walls: [{ id: "wall", start, end }] };
+        const moved = moveStructureWall(structure, "wall", { x: 0, z: 1 });
+        const entry = createStructureHistoryEntry("floor-1", structure, moved);
+        const floor = nextStructure => ({
+            floorId: "floor-1",
+            name: "1st Floor",
+            structure: nextStructure
+        });
+
+        const undone = undoStructureHistory(
+            [floor(moved)],
+            { "floor-1": [entry] },
+            {},
+            "floor-1"
+        );
+        assert.equal(undone.floors[0].structure.walls[0].start.position.z, 0);
+        const redone = redoStructureHistory(
+            undone.floors,
+            undone.historyByFloor,
+            undone.futureByFloor,
+            "floor-1"
+        );
+        assert.equal(redone.floors[0].structure.walls[0].start.position.z, 1);
+    });
 });
 
 test("floor area uses polygon geometry for irregular room shapes", () => {

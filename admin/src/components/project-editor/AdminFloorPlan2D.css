@@ -1,0 +1,184 @@
+.admin-floorplan-2d {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #fbfbfa;
+    touch-action: none;
+}
+
+.admin-floorplan-2d.is-readonly {
+    cursor: default;
+}
+
+.admin-floorplan-2d-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    outline: none;
+    touch-action: none;
+    user-select: none;
+}
+
+.admin-floorplan-2d-canvas.tool-wall,
+.admin-floorplan-2d-canvas.tool-room,
+.admin-floorplan-2d-canvas.tool-staircase {
+    cursor: crosshair;
+}
+
+.admin-floorplan-2d-canvas.tool-select {
+    cursor: default;
+}
+
+.admin-floorplan-2d-canvas:active {
+    cursor: grabbing;
+}
+
+.admin-floorplan-endpoint {
+    cursor: move;
+    vector-effect: non-scaling-stroke;
+}
+
+.admin-floorplan-toolbar,
+.admin-floorplan-properties,
+.admin-floorplan-readout {
+    position: absolute;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px;
+    border: 1px solid rgba(212, 212, 216, .9);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .94);
+    box-shadow: 0 4px 16px rgba(24, 24, 27, .08);
+    backdrop-filter: blur(8px);
+}
+
+.admin-floorplan-toolbar {
+    top: 12px;
+    left: 12px;
+}
+
+.admin-floorplan-toolbar button,
+.admin-floorplan-properties button {
+    min-height: 32px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: #3f3f46;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+}
+
+.admin-floorplan-toolbar button:hover:not(:disabled),
+.admin-floorplan-properties button:hover:not(:disabled) {
+    background: #f4f4f5;
+}
+
+.admin-floorplan-toolbar button.active {
+    border-color: #27272a;
+    background: #27272a;
+    color: #fff;
+}
+
+.admin-floorplan-toolbar button:disabled,
+.admin-floorplan-properties button:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
+.admin-floorplan-toolbar-divider {
+    width: 1px;
+    height: 24px;
+    margin: 0 3px;
+    background: #e4e4e7;
+}
+
+.admin-floorplan-properties {
+    top: 12px;
+    right: 12px;
+    gap: 10px;
+}
+
+.admin-floorplan-properties label {
+    display: grid;
+    gap: 3px;
+    color: #52525b;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+.admin-floorplan-length-input {
+    display: flex;
+    width: 112px;
+    height: 30px;
+    align-items: center;
+    border: 1px solid #d4d4d8;
+    border-radius: 7px;
+    background: #fff;
+}
+
+.admin-floorplan-length-input:focus-within {
+    border-color: #1383bd;
+    box-shadow: 0 0 0 2px rgba(19, 131, 189, .12);
+}
+
+.admin-floorplan-length-input input {
+    width: 100%;
+    min-width: 0;
+    padding: 0 6px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: #18181b;
+    font: inherit;
+    font-size: 12px;
+}
+
+.admin-floorplan-length-input > span {
+    padding-right: 7px;
+    color: #71717a;
+    font-size: 11px;
+}
+
+.admin-floorplan-properties button {
+    color: #b42318;
+}
+
+.admin-floorplan-readout {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 30px;
+    padding: 5px 10px;
+    color: #52525b;
+    font-size: 11px;
+    pointer-events: none;
+}
+
+@media (max-width: 760px) {
+    .admin-floorplan-toolbar {
+        right: 10px;
+        left: 10px;
+        overflow-x: auto;
+    }
+
+    .admin-floorplan-properties {
+        top: 62px;
+        right: 10px;
+    }
+
+    .admin-floorplan-readout {
+        flex-wrap: wrap;
+        justify-content: flex-start;
+        gap: 4px 12px;
+        font-size: 10px;
+    }
+}

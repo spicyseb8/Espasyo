@@ -372,21 +372,23 @@ export default function AdminToolDock({
             {popover === "wall" && (
                 <section className="admin-dock-popover" aria-label="Wall size">
                     <h3 className="admin-dock-title">Wall size</h3>
-                    <div className="admin-dock-grid-2">
-                        <label className="admin-dock-field">
-                            <span>Height</span>
-                            <span className="admin-dock-input">
-                                <input
-                                    type="number"
-                                    min="0.1"
-                                    step="0.1"
-                                    value={structure.wallHeight}
-                                    onChange={event => onWallHeightChange(Number(event.target.value))}
-                                    disabled={layoutLocked}
-                                />
-                                <small>m</small>
-                            </span>
-                        </label>
+                    <div className={layoutLocked ? "admin-dock-grid-2" : "admin-dock-grid-1"}>
+                        {layoutLocked && (
+                            <label className="admin-dock-field">
+                                <span>Height</span>
+                                <span className="admin-dock-input">
+                                    <input
+                                        type="number"
+                                        min="0.1"
+                                        step="0.1"
+                                        value={structure.wallHeight}
+                                        onChange={event => onWallHeightChange(Number(event.target.value))}
+                                        disabled
+                                    />
+                                    <small>m</small>
+                                </span>
+                            </label>
+                        )}
                         <label className="admin-dock-field">
                             <span>Thickness</span>
                             <span className="admin-dock-input">
@@ -457,18 +459,26 @@ export default function AdminToolDock({
                 </section>
             )}
 
-            <div className="admin-dock-bar" role="toolbar" aria-label="Editor tools">
-                {TOOLS.map(({ id, label, icon: Icon }) => (
-                    <DockButton
-                        key={id}
-                        label={label}
-                        icon={<Icon size={20} />}
-                        active={tool === id}
-                        disabled={layoutLocked && (id === "wall" || id === "room")}
-                        onClick={() => selectTool(id)}
-                    />
-                ))}
-                <span className="admin-dock-sep" aria-hidden="true" />
+            <div
+                className="admin-dock-bar"
+                role="toolbar"
+                aria-label={layoutLocked ? "3D editor tools" : "2D floor plan tools"}
+                data-workspace={layoutLocked ? "3d" : "2d"}
+            >
+                {layoutLocked && (
+                    <>
+                        {TOOLS.map(({ id, label, icon: Icon }) => (
+                            <DockButton
+                                key={id}
+                                label={label}
+                                icon={<Icon size={20} />}
+                                active={tool === id}
+                                onClick={() => selectTool(id)}
+                            />
+                        ))}
+                        <span className="admin-dock-sep" aria-hidden="true" />
+                    </>
+                )}
                 <DockButton
                     label="Blueprint"
                     icon={<ImageIcon size={20} />}

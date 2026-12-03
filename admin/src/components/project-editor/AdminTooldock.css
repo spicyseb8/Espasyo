@@ -180,6 +180,12 @@
     gap: 10px;
 }
 
+.admin-dock-grid-1 {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+
 .admin-dock-input {
     display: flex;
     min-width: 0;
