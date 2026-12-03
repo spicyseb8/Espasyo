@@ -1215,6 +1215,7 @@ export default function AdminFloorPlan2D({
         setSelectedCornerId(null);
         const draggedWall = structure.walls.find(wall => wall.id === wallId);
         if (!draggedWall) return false;
+        const alreadySelected = selectedWallIds.includes(wallId) || selectedWallId === wallId;
         const selected = event.shiftKey
             ? selectedWallIds.includes(wallId)
                 ? selectedWallIds.filter(id => id !== wallId)
@@ -1231,6 +1232,11 @@ export default function AdminFloorPlan2D({
         setPendingWallStart(null);
         setWallChainStart(null);
         if (event.shiftKey) {
+            event.currentTarget.focus();
+            event.preventDefault();
+            return true;
+        }
+        if (!alreadySelected) {
             event.currentTarget.focus();
             event.preventDefault();
             return true;
