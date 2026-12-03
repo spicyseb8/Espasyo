@@ -47,6 +47,7 @@ import type { AdminStructuralTool } from "./Admintooldock";
 import AdminFloorRail from "./Adminfloorrail";
 import AdminStructureScene from "./AdminStructureScene";
 import AdminFloorPlan2D from "./AdminFloorPlan2D";
+import type { StaircasePreviewFeedback } from "./AdminFloorPlan2D";
 import DeletedAssetsReminder from "@/components/project-loader/DeletedAssetsReminder";
 import { useDeletedProjectAssets } from "@/components/project-loader/useDeletedProjectAssets";
 import {
@@ -102,7 +103,6 @@ import {
     moveStaircaseLanding,
     removeStaircase,
     resolveStaircaseDestinationFloorId,
-    updateStaircaseDimensions,
     validateStaircaseFootprint,
     validateStaircasePlacement,
     type StaircaseCandidate,
@@ -131,6 +131,8 @@ import type {
     StaircaseTurnDirection,
     StaircaseLandingData
 } from "../../../../shared/staircaseGeometry";
+import { validateStructuralLayout } from "./structuralValidation";
+import type { StructuralValidationIssue } from "./structuralValidation";
 import "./AdminStructuralEditor.css";
 
 type Point = { x: number; y: number };
@@ -342,6 +344,7 @@ export default function AdminStructuralEditor() {
     const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
     const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
     const [selectedStructureElement, setSelectedStructureElement] = useState<SelectedStructureElement | null>(null);
+    const [focusedValidationIssueId, setFocusedValidationIssueId] = useState<string | null>(null);
     const [activeElementPlacement, setActiveElementPlacement] = useState<ActiveElementPlacement | null>(null);
     const [activeStaircasePlacement, setActiveStaircasePlacement] = useState<ActiveStaircasePlacement | null>(null);
     const [staircasePointer, setStaircasePointer] = useState<Point3 | null>(null);
@@ -840,6 +843,121 @@ export default function AdminStructuralEditor() {
         }));
         return { corners, walls, regions: solveRegions(corners, walls) };
     }, [structureCorners, structureWalls]);
+    const structuralValidation = useMemo(
+        () => validateStructuralLayout(floorPlans),
+        [floorPlans]
+    );
+    const managedRegionsByFloorId = useMemo(() => new Map(
+        floorPlans.map(floor => [
+            floor.floorId,
+            floor.floorId === activeFloorId
+                ? geometry.regions
+                : getManagedFloorRegions(floor.structure)
+        ])
+    ), [activeFloorId, floorPlans, geometry.regions]);
+    const validate2DStaircasePreview = useCallback((
+        candidate: StaircaseCandidate,
+        startRegionId: string | null,
+        pointerRegionId: string | null,
+        kind: "stair" | "landing",
+        dimensions: Parameters<typeof validateStaircasePlacement>[0]["dimensions"] | null
+    ): StaircasePreviewFeedback => {
+        if (!structure || !activeFloorId) {
+            return { severity: "error", message: "Select a floor before placing stairs." };
+        }
+        if (!pointerRegionId || (kind === "stair" && pointerRegionId !== startRegionId)) {
+            return {
+                severity: "error",
+                message: kind === "stair"
+                    ? "The staircase footprint must stay within the same enclosed room."
+                    : "Point to an enclosed room for the destination landing."
+            };
+        }
+
+        let error: string | null;
+        const affectedFloorIds = new Set<string>([activeFloorId]);
+        if (kind === "landing") {
+            if (activeStaircasePlacement?.kind !== "landing") {
+                return { severity: "error", message: "The destination landing is no longer selected." };
+            }
+            const sourceFloor = floorPlans.find(floor =>
+                floor.structure.stairs.some(stair =>
+                    stair.stairConnectionId === activeStaircasePlacement.source.stairConnectionId
+                )
+            );
+            const sourceStair = sourceFloor?.structure.stairs.find(stair =>
+                stair.stairConnectionId === activeStaircasePlacement.source.stairConnectionId
+            );
+            if (!sourceFloor || !sourceStair) {
+                return { severity: "error", message: "The connected staircase no longer exists." };
+            }
+            if (
+                sourceStair.destinationFloorId !== activeFloorId ||
+                activeStaircasePlacement.source.floorId !== activeFloorId
+            ) {
+                return {
+                    severity: "error",
+                    message: "Move this landing only on its staircase destination floor."
+                };
+            }
+            affectedFloorIds.add(sourceFloor.floorId);
+            error = validateStaircaseFootprint({
+                ...sourceStair,
+                position: candidate.position,
+                rotationY: candidate.rotationY
+            }, structure.walls, geometry.regions, sourceStair.id, structure.stairs);
+        } else {
+            const source = activeStaircasePlacement?.kind === "staircase"
+                ? activeStaircasePlacement.source
+                : null;
+            const destinationFloorId = source?.destinationFloorId ?? resolvedDestinationFloorId;
+            const destinationFloor = floorPlans.find(floor =>
+                floor.floorId === destinationFloorId
+            );
+            if (destinationFloorId) affectedFloorIds.add(destinationFloorId);
+            error = dimensions
+                ? validateStaircaseDimensions(dimensions) ?? validateStaircasePlacement({
+                    candidate,
+                    dimensions,
+                    activeFloorId,
+                    destinationFloorId,
+                    floors: floorPlans,
+                    sourceStructure: structure,
+                    sourceRegions: geometry.regions,
+                    destinationFloor,
+                    destinationRegions: managedRegionsByFloorId.get(destinationFloorId) ?? [],
+                    pointerValid: true,
+                    regionId: startRegionId,
+                    excludedStairId: source?.id
+                })
+                : "Staircase dimensions are unavailable.";
+        }
+
+        if (error) return { severity: "error", message: error };
+        const warningCount = structuralValidation.issues.filter(issue =>
+            issue.severity === "warning" && affectedFloorIds.has(issue.floorId)
+        ).length;
+        return warningCount > 0
+            ? {
+                severity: "warning",
+                message: `${kind === "landing" ? "Landing fits this floor" : "Placement is valid on both floors"}; review ${warningCount} existing non-blocking floor warning${warningCount === 1 ? "" : "s"}.`
+            }
+            : {
+                severity: "valid",
+                message: kind === "landing"
+                    ? "Destination landing fits inside an enclosed room."
+                    : "Placement is valid on the source and destination floors."
+            };
+    }, [
+        activeFloorId,
+        activeStaircasePlacement,
+        floorPlans,
+        geometry.regions,
+        managedRegionsByFloorId,
+        resolvedDestinationFloorId,
+        structuralValidation.issues,
+        structure
+    ]);
 
     const selectedElement = structure && selectedStructureElement &&
         (selectedStructureElement.kind === "door" || selectedStructureElement.kind === "window")
@@ -1359,39 +1477,43 @@ export default function AdminStructuralEditor() {
             setStatus("Unable to edit staircase: its connected floor is missing.");
             return;
         }
-        const updated = updateStaircaseDimensions(
-            sourceFloor.structure,
-            selectedStaircase,
-            dimensions
-        );
-        const footprintError = validateStaircaseFootprint({
-            ...selectedStaircase,
-            ...dimensions
-        }, sourceFloor.structure.walls, geometry.regions, selectedStaircase.id, sourceFloor.structure.stairs);
-        if (!updated || footprintError) {
-            setStatus("These dimensions create an invalid staircase footprint.");
+        const candidate = {
+            position: selectedStaircase.position,
+            rotationY: selectedStaircase.rotationY
+        };
+        const placementError = validateStaircasePlacement({
+            candidate,
+            dimensions,
+            activeFloorId: selectedStaircase.floorId,
+            destinationFloorId: selectedStaircase.destinationFloorId,
+            floors: floorPlans,
+            sourceStructure: sourceFloor.structure,
+            sourceRegions: getManagedFloorRegions(sourceFloor.structure),
+            destinationFloor,
+            destinationRegions: getManagedFloorRegions(destinationFloor.structure),
+            pointerValid: true,
+            excludedStairId: selectedStaircase.id
+        });
+        if (placementError) {
+            setStatus(placementError);
             return;
         }
-        const run = getStaircaseFootprintRun(dimensions);
-        const nextFloors = floorPlans.map(floor => {
-            if (floor.floorId === selectedStaircase.floorId) {
-                return { ...floor, structure: updated };
-            }
-            if (floor.floorId === selectedStaircase.destinationFloorId) {
-                return {
-                    ...floor,
-                    structure: {
-                        ...floor.structure,
-                        stairLandings: floor.structure.stairLandings.map(landing =>
-                            landing.stairConnectionId === selectedStaircase.stairConnectionId
-                                ? { ...landing, width: dimensions.width, run }
-                                : landing
-                        )
-                    }
-                };
-            }
-            return floor;
-        });
+        const nextFloors = applyStaircasePlacement(
+            floorPlans,
+            selectedStaircase.floorId,
+            selectedStaircase.destinationFloorId,
+            candidate,
+            dimensions,
+            "move",
+            selectedStaircase,
+            "",
+            "",
+            ""
+        );
+        if (!nextFloors) {
+            setStatus("Unable to update the staircase and its destination landing.");
+            return;
+        }
         commitFloors(nextFloors, [selectedStaircase.floorId, selectedStaircase.destinationFloorId]);
         setStaircaseDimensions(dimensions);
         setStatus("");
@@ -1423,6 +1545,62 @@ export default function AdminStructuralEditor() {
         );
         commitFloors(nextFloors, [selectedStaircase.floorId]);
         setStatus("");
+    };
+
+    const rotateSelectedStaircase = () => {
+        if (!selectedStaircase) return;
+        const sourceFloor = floorPlans.find(floor => floor.floorId === selectedStaircase.floorId);
+        const destinationFloor = floorPlans.find(floor =>
+            floor.floorId === selectedStaircase.destinationFloorId
+        );
+        if (!sourceFloor || !destinationFloor) {
+            setStatus("Unable to rotate staircase: its connected floor is missing.");
+            return;
+        }
+        const dimensions = {
+            ...staircaseDimensions,
+            totalRise: sourceFloor.structure.wallHeight
+        };
+        const candidate = {
+            position: selectedStaircase.position,
+            rotationY: ((selectedStaircase.rotationY + Math.PI / 2) % (Math.PI * 2))
+        };
+        const error = validateStaircasePlacement({
+            candidate,
+            dimensions,
+            activeFloorId: selectedStaircase.floorId,
+            destinationFloorId: selectedStaircase.destinationFloorId,
+            floors: floorPlans,
+            sourceStructure: sourceFloor.structure,
+            sourceRegions: getManagedFloorRegions(sourceFloor.structure),
+            destinationFloor,
+            destinationRegions: getManagedFloorRegions(destinationFloor.structure),
+            pointerValid: true,
+            excludedStairId: selectedStaircase.id
+        });
+        if (error) {
+            setStatus(error);
+            return;
+        }
+        const nextFloors = applyStaircasePlacement(
+            floorPlans,
+            selectedStaircase.floorId,
+            selectedStaircase.destinationFloorId,
+            candidate,
+            dimensions,
+            "move",
+            selectedStaircase,
+            "",
+            "",
+            ""
+        );
+        if (!nextFloors) {
+            setStatus("Unable to rotate staircase and its destination landing.");
+            return;
+        }
+        commitFloors(nextFloors, [selectedStaircase.floorId, selectedStaircase.destinationFloorId]);
+        setStaircaseDimensions(dimensions);
+        setStatus("Staircase rotated 90 degrees.");
     };
 
     const updateStaircaseStepCount = (count: number) => {
@@ -3255,6 +3433,41 @@ export default function AdminStructuralEditor() {
                                 ...staircaseDimensions,
                                 totalRise: structure.wallHeight
                             }}
+                            validation={structuralValidation}
+                            activeFloorId={activeFloorId ?? ""}
+                            focusedIssueId={focusedValidationIssueId}
+                            selectedStairId={selectedStructureElement?.kind === "staircase"
+                                ? selectedStructureElement.id
+                                : null}
+                            selectedLandingId={selectedStructureElement?.kind === "landing"
+                                ? selectedStructureElement.id
+                                : null}
+                            staircasePlacementMode={
+                                tool !== "staircase"
+                                    ? null
+                                    : activeStaircasePlacement?.kind === "landing"
+                                        ? "landing"
+                                        : activeStaircasePlacement?.kind === "staircase"
+                                            ? "stair"
+                                            : "new"
+                            }
+                            staircasePlacementRotationY={
+                                activeStaircasePlacement?.kind === "landing"
+                                    ? activeStaircasePlacement.source.rotationY
+                                    : 0
+                            }
+                            movingStairId={
+                                activeStaircasePlacement?.kind === "staircase" &&
+                                activeStaircasePlacement.action === "move"
+                                    ? activeStaircasePlacement.source.id
+                                    : null
+                            }
+                            staircasePlacementLanding={
+                                activeStaircasePlacement?.kind === "landing"
+                                    ? activeStaircasePlacement.source
+                                    : null
+                            }
+                            onValidateStaircasePreview={validate2DStaircasePreview}
                             onToolChange={handleToolChange}
                             onSelectWall={wallId => {
                                 setSelectedStructureElement(null);
@@ -3272,6 +3485,24 @@ export default function AdminStructuralEditor() {
                                     shape: dimensions.shape ?? "straight",
                                     turnDirection: dimensions.turnDirection ?? "left"
                                 }, true, regionId);
+                            }}
+                            onSelectStaircase={selectStaircase}
+                            onSelectLanding={selectStaircaseLanding}
+                            onMoveSelectedStaircase={() => beginSelectedPlacement("move")}
+                            onDeleteSelectedStaircase={removeSelectedElement}
+                            onRotateSelectedStaircase={rotateSelectedStaircase}
+                            onMoveSelectedLanding={() => beginSelectedPlacement("move")}
+                            onStaircaseWidthChange={value => updateStaircaseDimension("width", value)}
+                            onStaircaseTreadDepthChange={value => updateStaircaseDimension("treadDepth", value)}
+                            onStaircaseTreadThicknessChange={value => updateStaircaseDimension("treadThickness", value)}
+                            onNavigateValidationIssue={(issue: StructuralValidationIssue) => {
+                                setFocusedValidationIssueId(issue.id);
+                                if (tool !== "select") handleToolChange("select");
+                                if (issue.floorId !== activeFloorId) {
+                                    setActiveFloorId(issue.floorId);
+                                    setSelectedStructureElement(null);
+                                    setSelectedWallId(null);
+                                }
                             }}
                             onUndo={undo}
                             onRedo={redo}

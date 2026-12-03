@@ -307,6 +307,32 @@ test("footprints may not cross or cover holes in a room polygon", () => {
     }, [], [region]), /inside one room/);
 });
 
+test("L- and U-shaped placement validation follows their actual flight footprints", () => {
+    const region = {
+        corners: [
+            { x: 0, z: 0 },
+            { x: 10, z: 0 },
+            { x: 10, z: 10 },
+            { x: 0, z: 10 }
+        ]
+    };
+    const uStair = {
+        ...dimensions,
+        width: 2.4,
+        riserCount: 16,
+        treadDepth: 4 / 15,
+        shape: "u-shaped",
+        position: { x: 1, y: 0, z: 2 },
+        rotationY: 0
+    };
+    const wallInOpenCenter = {
+        id: "center-wall",
+        start: { id: "center-a", position: { x: 2, y: 0, z: 1.95 } },
+        end: { id: "center-b", position: { x: 2, y: 0, z: 2.05 } }
+    };
+    assert.equal(validateStaircaseFootprint(uStair, [wallInOpenCenter], [region]), null);
+});
+
 test("shared placement validation rejects missing destinations and invalidates either floor footprint", () => {
     const currentFloors = floors();
     const sourceFloor = currentFloors[0];

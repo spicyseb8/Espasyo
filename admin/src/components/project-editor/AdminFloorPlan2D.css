@@ -41,6 +41,20 @@
     vector-effect: non-scaling-stroke;
 }
 
+.admin-floorplan-stair,
+.admin-floorplan-landing {
+    cursor: pointer;
+}
+
+.admin-floorplan-issue-marker circle {
+    vector-effect: non-scaling-stroke;
+}
+
+.admin-floorplan-issue-marker.is-focused circle {
+    stroke: #18181b;
+    stroke-width: 2px;
+}
+
 .admin-floorplan-toolbar,
 .admin-floorplan-properties,
 .admin-floorplan-readout {
@@ -86,6 +100,37 @@
     color: #fff;
 }
 
+.admin-floorplan-stair-preview-status {
+    position: absolute;
+    z-index: 2;
+    top: 62px;
+    left: 12px;
+    max-width: min(420px, calc(100% - 24px));
+    padding: 7px 10px;
+    border: 1px solid;
+    border-radius: 8px;
+    box-shadow: 0 3px 12px rgba(24, 24, 27, .08);
+    font-size: 11px;
+}
+
+.admin-floorplan-stair-preview-status.valid {
+    border-color: #86efac;
+    background: rgba(240, 253, 244, .96);
+    color: #166534;
+}
+
+.admin-floorplan-stair-preview-status.warning {
+    border-color: #fbbf24;
+    background: rgba(255, 251, 235, .96);
+    color: #92400e;
+}
+
+.admin-floorplan-stair-preview-status.error {
+    border-color: #fca5a5;
+    background: rgba(254, 242, 242, .96);
+    color: #991b1b;
+}
+
 .admin-floorplan-toolbar button:disabled,
 .admin-floorplan-properties button:disabled {
     opacity: .5;
@@ -103,6 +148,8 @@
     top: 12px;
     right: 12px;
     gap: 10px;
+    flex-wrap: wrap;
+    max-width: calc(100% - 24px);
 }
 
 .admin-floorplan-properties label {
@@ -150,6 +197,119 @@
     color: #b42318;
 }
 
+.admin-floorplan-stair-properties button {
+    color: #3f3f46;
+}
+
+.admin-floorplan-stair-properties button[title^="Delete"] {
+    color: #b42318;
+}
+
+.admin-floorplan-stair-rise {
+    align-self: center;
+    color: #52525b;
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+.admin-floorplan-landing-label {
+    color: #52525b;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.admin-floorplan-validation {
+    position: absolute;
+    z-index: 2;
+    bottom: 52px;
+    left: 12px;
+    display: grid;
+    width: min(360px, calc(100% - 24px));
+    max-height: 36%;
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
+    border: 1px solid rgba(212, 212, 216, .95);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .96);
+    box-shadow: 0 4px 16px rgba(24, 24, 27, .1);
+    backdrop-filter: blur(8px);
+}
+
+.admin-floorplan-validation header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid #e4e4e7;
+    color: #27272a;
+    font-size: 11px;
+}
+
+.admin-floorplan-validation header > span {
+    white-space: nowrap;
+}
+
+.admin-floorplan-validation .has-errors {
+    color: #b42318;
+    font-weight: 700;
+}
+
+.admin-floorplan-validation .is-valid {
+    color: #15803d;
+    font-weight: 600;
+}
+
+.admin-floorplan-validation-empty {
+    margin: 0;
+    padding: 10px;
+    color: #52525b;
+    font-size: 11px;
+}
+
+.admin-floorplan-validation-list {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    overflow-y: auto;
+    padding: 4px;
+}
+
+.admin-floorplan-validation-item {
+    display: grid;
+    gap: 2px;
+    padding: 6px 7px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #3f3f46;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    font-size: 10px;
+    line-height: 1.35;
+}
+
+.admin-floorplan-validation-item:hover,
+.admin-floorplan-validation-item.is-focused {
+    background: #f4f4f5;
+}
+
+.admin-floorplan-validation-item.error {
+    border-left: 3px solid #dc2626;
+}
+
+.admin-floorplan-validation-item.warning {
+    border-left: 3px solid #d97706;
+}
+
+.admin-floorplan-validation-floor {
+    color: #71717a;
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
 .admin-floorplan-readout {
     right: 12px;
     bottom: 12px;
@@ -173,6 +333,12 @@
     .admin-floorplan-properties {
         top: 62px;
         right: 10px;
+    }
+
+    .admin-floorplan-validation {
+        bottom: 62px;
+        left: 10px;
+        max-height: 32%;
     }
 
     .admin-floorplan-readout {

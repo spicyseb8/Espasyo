@@ -1,7 +1,7 @@
 import {
     calculateStaircaseDimensionsForFootprint,
     getStaircaseFootprintRun,
-    getStaircaseFootprint,
+    getStaircasePlanFootprints,
     validateStaircaseDimensions
 } from "../../../../shared/staircaseGeometry.ts";
 import type {
@@ -274,53 +274,47 @@ export function validateStaircaseFootprint(
     ) {
         return "Staircase position and rotation must be finite.";
     }
-    const run = getStaircaseFootprintRun(staircase);
-    const footprint = getStaircaseFootprint(
-        staircase.position,
-        staircase.width,
-        run,
-        staircase.rotationY
-    );
+    const footprints = getStaircasePlanFootprints(staircase).map(item => item.corners);
     if (regions.length === 0) {
         return "Draw an enclosed room before placing a staircase.";
     }
 
-    const footprintSamples = [
-        ...footprint,
-        ...footprint.map((point, index) => {
-            const next = footprint[(index + 1) % footprint.length];
-            return { x: (point.x + next.x) / 2, z: (point.z + next.z) / 2 };
-        }),
-        {
-            x: footprint.reduce((sum, point) => sum + point.x, 0) / footprint.length,
-            z: footprint.reduce((sum, point) => sum + point.z, 0) / footprint.length
-        }
-    ];
     const contained = regions.some(region => {
         const outer = region.boundaryLoops?.[0]?.corners ?? region.corners;
         const boundaries = region.boundaryLoops?.length
             ? region.boundaryLoops.map(loop => loop.corners)
             : [outer];
-        if (
-            !footprintSamples.every(point =>
+        return footprints.every(footprint => {
+            const samples = [
+                ...footprint,
+                ...footprint.map((point, index) => {
+                    const next = footprint[(index + 1) % footprint.length];
+                    return { x: (point.x + next.x) / 2, z: (point.z + next.z) / 2 };
+                }),
+                {
+                    x: footprint.reduce((sum, point) => sum + point.x, 0) / footprint.length,
+                    z: footprint.reduce((sum, point) => sum + point.z, 0) / footprint.length
+                }
+            ];
+            if (!samples.every(point =>
                 isPointInPolygon(point, outer) &&
                 !boundaries.slice(1).some(hole => isPointInPolygon(point, hole))
-            )
-        ) return false;
+            )) return false;
 
-        return !boundaries.some(boundary =>
-            boundary.some((point, index) => {
-                const next = boundary[(index + 1) % boundary.length];
-                return footprint.some((corner, footprintIndex) =>
-                    segmentsProperlyIntersect(
-                        corner,
-                        footprint[(footprintIndex + 1) % footprint.length],
-                        point,
-                        next
-                    )
-                );
-            })
-        );
+            return !boundaries.some(boundary =>
+                boundary.some((point, index) => {
+                    const next = boundary[(index + 1) % boundary.length];
+                    return footprint.some((corner, footprintIndex) =>
+                        segmentsProperlyIntersect(
+                            corner,
+                            footprint[(footprintIndex + 1) % footprint.length],
+                            point,
+                            next
+                        )
+                    );
+                })
+            );
+        });
     });
     if (!contained) {
         return "The complete staircase footprint must fit inside one room without crossing its boundaries.";
@@ -329,7 +323,7 @@ export function validateStaircaseFootprint(
     for (const wall of walls) {
         const start = { x: wall.start.position.x, z: wall.start.position.z };
         const end = { x: wall.end.position.x, z: wall.end.position.z };
-        if (
+        if (footprints.some(footprint =>
             isPointStrictlyInsidePolygon(start, footprint) ||
             isPointStrictlyInsidePolygon(end, footprint) ||
             footprint.some((point, index) =>
@@ -340,48 +334,29 @@ export function validateStaircaseFootprint(
                     end
                 )
             )
-        ) {
+        )) {
             return "The staircase footprint overlaps a wall.";
         }
     }
     for (const other of otherStairs) {
         if (other.id === excludedStairId) continue;
-        const otherFootprint = getStaircaseFootprint(
-            other.position,
-            other.width,
-            getStaircaseFootprintRun(other),
-            other.rotationY
-        );
-        if (
+        const otherFootprints = getStaircasePlanFootprints(other)
+            .map(item => item.corners);
+        const overlaps = footprints.some(footprint => otherFootprints.some(otherFootprint =>
             footprint.some(point => isPointInPolygon(point, otherFootprint)) ||
             otherFootprint.some(point => isPointInPolygon(point, footprint)) ||
             footprint.some((point, index) =>
-                segmentsIntersect(
-                    point,
-                    footprint[(index + 1) % footprint.length],
-                    otherFootprint[0],
-                    otherFootprint[1]
-                ) ||
-                segmentsIntersect(
-                    point,
-                    footprint[(index + 1) % footprint.length],
-                    otherFootprint[1],
-                    otherFootprint[2]
-                ) ||
-                segmentsIntersect(
-                    point,
-                    footprint[(index + 1) % footprint.length],
-                    otherFootprint[2],
-                    otherFootprint[3]
-                ) ||
-                segmentsIntersect(
-                    point,
-                    footprint[(index + 1) % footprint.length],
-                    otherFootprint[3],
-                    otherFootprint[0]
+                otherFootprint.some((otherPoint, otherIndex) =>
+                    segmentsIntersect(
+                        point,
+                        footprint[(index + 1) % footprint.length],
+                        otherPoint,
+                        otherFootprint[(otherIndex + 1) % otherFootprint.length]
+                    )
                 )
             )
-        ) {
+        ));
+        if (overlaps) {
             return "The staircase footprint overlaps another staircase.";
         }
     }
