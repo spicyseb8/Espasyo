@@ -31,6 +31,8 @@ export interface AdminProject {
     publicConsent?: boolean;
     publicConsentAt?: string | null;
     isPublic?: boolean;
+    designName?: string;
+    removedAt?: string | null;
     currentDesignVersionId?: string;
     currentDesignVersionNumber?: number;
     submittedVersionId?: string;
@@ -365,14 +367,63 @@ export async function recordAdminProjectOpened(projectId: string): Promise<void>
 export async function reviewAdminProject(
     projectId: string,
     action: "approve" | "request-revision",
-    reason?: string
-): Promise<void> {
-    await projectApi(
+    reason?: string,
+    designName?: string,
+): Promise<{ designName?: string }> {
+    const body = {
+        action,
+        reason,
+        ...(action === "approve" && designName?.trim()
+            ? { designName: designName.trim() }
+            : {}),
+    };
+    const response = await projectApi<{ designName?: string }>(
         `/admin/projects/${encodeURIComponent(projectId)}/review`,
         {
             method: "POST",
-            body: JSON.stringify({ action, reason })
+            body: JSON.stringify(body)
         }
+    );
+    return { designName: response.designName };
+}
+
+export async function renameAdminDesignProject(
+    projectId: string,
+    designName: string,
+): Promise<{ designName: string }> {
+    const normalizedProjectId = projectId.trim();
+    const normalizedDesignName = designName.trim();
+    if (!normalizedProjectId || !normalizedDesignName || normalizedDesignName.length > 80) {
+        throw new Error("A design name of 1 to 80 characters is required.");
+    }
+    return projectApi<{ designName: string }>(
+        `/projects/${encodeURIComponent(normalizedProjectId)}/design-name`,
+        {
+            method: "PATCH",
+            body: JSON.stringify({ designName: normalizedDesignName })
+        }
+    );
+}
+
+export async function removeAdminDesignProject(
+    projectId: string,
+): Promise<{ designName: string; removedAt: string; removedBy: string }> {
+    const normalizedProjectId = projectId.trim();
+    if (!normalizedProjectId) throw new Error("Project ID is required.");
+    return projectApi<{ designName: string; removedAt: string; removedBy: string }>(
+        `/projects/${encodeURIComponent(normalizedProjectId)}/design-removal`,
+        { method: "POST" }
+    );
+}
+
+export async function restoreAdminDesignProject(
+    projectId: string,
+): Promise<{ designName: string; removedAt: null }> {
+    const normalizedProjectId = projectId.trim();
+    if (!normalizedProjectId) throw new Error("Project ID is required.");
+    return projectApi<{ designName: string; removedAt: null }>(
+        `/projects/${encodeURIComponent(normalizedProjectId)}/design-restore`,
+        { method: "POST" }
     );
 }
 

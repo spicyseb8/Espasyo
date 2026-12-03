@@ -379,9 +379,14 @@ export function hasApprovedConsentSnapshot(project, projectId, submissionRecord)
     submissionRecord?.publicConsent === true;
 }
 
+export function isRemovedDesignProject(designProject) {
+  return designProject?.removedAt !== null && designProject?.removedAt !== undefined;
+}
+
 export function createPublicGalleryItems(projects, viewerUid) {
   return projects
     .filter(project => isPubliclyEligibleProject(project.data, viewerUid))
+    .filter(project => !isRemovedDesignProject(project.designProject))
     .sort((first, second) => first.data.publicId.localeCompare(second.data.publicId))
     .filter(project => Number.isSafeInteger(project.data.publicNumber) && project.data.publicNumber > 0)
     .map(project => ({
@@ -390,7 +395,10 @@ export function createPublicGalleryItems(projects, viewerUid) {
       publicId: project.data.publicId,
       publicNumber: project.data.publicNumber,
       approvedSubmissionId: project.data.approvedSubmissionId,
-      title: `Design Inspiration #${project.data.publicNumber}`,
+      title: typeof (project.designProject?.designName ?? project.data.designName) === "string" &&
+        (project.designProject?.designName ?? project.data.designName).trim()
+        ? (project.designProject?.designName ?? project.data.designName).trim()
+        : `Design Inspiration #${project.data.publicNumber}`,
       thumbnailPath: project.data.thumbnailPath,
     }));
 }

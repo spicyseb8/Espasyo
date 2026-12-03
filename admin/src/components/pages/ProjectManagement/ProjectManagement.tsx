@@ -64,7 +64,8 @@ type SortField =
 type SortDirection = "asc" | "desc";
 
 type ProjectView = "list" | "tiles";
-type ProjectTab = "ongoing" | "submitted" | "approved";
+type ProjectTab = "ongoing" | "submitted" | "approved" | "design";
+type DesignFilter = "active" | "removed";
 
 const SORT_FIELDS: {
     value: SortField;
@@ -236,9 +237,11 @@ export default function ProjectManagement() {
     const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
     const [projectView, setProjectView] = useState<ProjectView>("tiles");
     const [activeTab, setActiveTab] = useState<ProjectTab>("ongoing");
+    const [designFilter, setDesignFilter] = useState<DesignFilter>("active");
 
     const [selectedProject, setSelectedProject] =
         useState<AdminProject | null>(null);
+    const [selectedVariant, setSelectedVariant] = useState<"project" | "design">("project");
 
 
     //==================================================
@@ -314,9 +317,13 @@ export default function ProjectManagement() {
         const project = projects.find(item => item.projectId === openProjectId);
         if (project) {
             void getAdminProject(project.projectId)
-                .then(latestProject => setSelectedProject(latestProject))
+                .then(latestProject => {
+                    setSelectedVariant("project");
+                    setSelectedProject(latestProject);
+                })
                 .catch(loadError => {
                     console.error("Failed to refresh project from notification:", loadError);
+                    setSelectedVariant("project");
                     setSelectedProject(project);
                 });
         }
@@ -337,6 +344,13 @@ export default function ProjectManagement() {
         const statusProjects = projects.filter(project => {
             const status = project.projectStatus ??
                 (project.lifecycleStatus === "legacy" ? "ongoing" : "available");
+            if (activeTab === "design") {
+                return status === "approved" &&
+                    project.publicConsent === true &&
+                    (designFilter === "removed"
+                        ? Boolean(project.removedAt)
+                        : !project.removedAt);
+            }
             if (activeTab === "submitted") return status === "submitted";
             if (activeTab === "approved") return status === "approved";
             return ["available", "ongoing", "revision-requested"].includes(status) ||
@@ -347,6 +361,8 @@ export default function ProjectManagement() {
             : statusProjects.filter(
                 project =>
                     project.projectName.toLowerCase().includes(value) ||
+                    (activeTab === "design" &&
+                        (project.designName ?? "").toLowerCase().includes(value)) ||
                     (project.ownerName ?? "").toLowerCase().includes(value) ||
                     project.ownerId.toLowerCase().includes(value) ||
                     project.projectId.toLowerCase().includes(value)
@@ -358,7 +374,9 @@ export default function ProjectManagement() {
             let comparison: number;
 
             if (sortField === "Project Name") {
-                comparison = a.projectName.localeCompare(b.projectName);
+                const firstName = activeTab === "design" ? a.designName ?? a.projectName : a.projectName;
+                const secondName = activeTab === "design" ? b.designName ?? b.projectName : b.projectName;
+                comparison = firstName.localeCompare(secondName);
             } else if (sortField === "Date Modified") {
                 comparison = getProjectTime(a.updatedAt) - getProjectTime(b.updatedAt);
             } else if (sortField === "Date Created") {
@@ -378,12 +396,18 @@ export default function ProjectManagement() {
 
         return sorted;
 
-    }, [projects, search, sortField, sortDirection, activeTab]);
+    }, [projects, search, sortField, sortDirection, activeTab, designFilter]);
 
 
     function handleReviewClientDesign(project: AdminProject, snapshot?: "submitted" | "approved") {
         setSelectedProject(null);
+        setSelectedVariant("project");
         navigate(`/projects/view/${project.projectId}${snapshot ? `?snapshot=${snapshot}` : ""}`);
+    }
+
+    function openProject(project: AdminProject) {
+        setSelectedVariant(activeTab === "design" ? "design" : "project");
+        setSelectedProject(project);
     }
 
 
@@ -498,11 +522,13 @@ export default function ProjectManagement() {
 
                     </div>
 
-                    <div className="mt-4 flex gap-1 border-b border-border/60" role="tablist" aria-label="Project lifecycle">
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-border/60">
+                    <div className="flex gap-1" role="tablist" aria-label="Project lifecycle">
                         {([
                             ["ongoing", "Ongoing Projects"],
                             ["submitted", "Submitted Projects"],
-                            ["approved", "Approved Projects"]
+                            ["approved", "Approved Projects"],
+                            ["design", "Design Projects"]
                         ] as const).map(([tab, label]) => (
                             <button
                                 key={tab}
@@ -515,6 +541,29 @@ export default function ProjectManagement() {
                                 {label}
                             </button>
                         ))}
+                    </div>
+                    {activeTab === "design" && (
+                        <div
+                            className="mb-1 inline-flex items-center rounded-md border border-border/60 bg-background p-0.5"
+                            role="group"
+                            aria-label="Design project status"
+                        >
+                            {([
+                                ["active", "Active"],
+                                ["removed", "Removed"]
+                            ] as const).map(([filter, label]) => (
+                                <button
+                                    key={filter}
+                                    type="button"
+                                    aria-pressed={designFilter === filter}
+                                    onClick={() => setDesignFilter(filter)}
+                                    className={`rounded px-2.5 py-1 text-xs ${designFilter === filter ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60"}`}
+                                >
+                                    {label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
                     </div>
 
                 </CardHeader>
@@ -573,18 +622,22 @@ export default function ProjectManagement() {
 
                             <div className="text-center">
                                 <p className="text-sm font-medium">
-                                    {activeTab === "submitted"
+                                    {activeTab === "design"
+                                        ? designFilter === "removed"
+                                            ? "No removed design projects."
+                                            : "No design projects yet. Approved projects with public sharing consent appear here."
+                                        : activeTab === "submitted"
                                         ? "No projects are waiting for review."
                                         : activeTab === "approved"
                                             ? "No projects have been approved yet."
                                             : "There are no ongoing projects yet."}
                                 </p>
 
-                                <p className="mt-1 text-xs text-muted-foreground">
+                                {(search || activeTab !== "design") && <p className="mt-1 text-xs text-muted-foreground">
                                     {search
                                         ? "Try a different search."
                                         : "There are no saved projects yet."}
-                                </p>
+                                </p>}
                             </div>
                         </div>
                     )}
@@ -602,12 +655,12 @@ export default function ProjectManagement() {
 
                                 <TableHeader>
                                     <TableRow className="border-border/60 hover:bg-transparent">
-                                        <TableHead>Project</TableHead>
+                                        <TableHead>{activeTab === "design" ? "Design Project" : "Project"}</TableHead>
                                         <TableHead>Owner</TableHead>
                                         <TableHead>Created</TableHead>
                                         <TableHead>Last Updated</TableHead>
                                         <TableHead>Estimated Cost</TableHead>
-                                        <TableHead>Status</TableHead>
+                                        <TableHead>{activeTab === "design" ? "Visibility" : "Status"}</TableHead>
                                     </TableRow>
                                 </TableHeader>
 
@@ -617,7 +670,7 @@ export default function ProjectManagement() {
                                         <TableRow
                                             key={project.projectId}
                                             className="cursor-pointer border-border/60 hover:bg-muted/30"
-                                            onClick={() => setSelectedProject(project)}
+                                            onClick={() => openProject(project)}
                                         >
 
                                             <TableCell>
@@ -631,12 +684,24 @@ export default function ProjectManagement() {
 
                                                     <div className="min-w-0">
                                                         <p className="truncate font-medium">
-                                                            {project.projectName}
+                                                            {activeTab === "design"
+                                                                ? project.designName ?? "Design Inspiration"
+                                                                : project.projectName}
                                                         </p>
-
-                                                        <p className="truncate text-xs text-muted-foreground">
-                                                            ID: {project.projectId}
-                                                        </p>
+                                                        {activeTab === "design" ? (
+                                                            <>
+                                                                <p className="truncate text-xs text-muted-foreground">
+                                                                    {project.projectName}
+                                                                </p>
+                                                                <p className="truncate text-[11px] text-muted-foreground/75">
+                                                                    ID: {project.projectId}
+                                                                </p>
+                                                            </>
+                                                        ) : (
+                                                            <p className="truncate text-xs text-muted-foreground">
+                                                                ID: {project.projectId}
+                                                            </p>
+                                                        )}
                                                     </div>
 
                                                 </div>
@@ -675,7 +740,11 @@ export default function ProjectManagement() {
 
                                             <TableCell>
                                                 <Badge variant="outline">
-                                                    {getProjectDisplayStatus(project)}
+                                                    {activeTab === "design"
+                                                        ? designFilter === "removed"
+                                                            ? "Removed"
+                                                            : project.isPublic ? "Public" : "Private"
+                                                        : getProjectDisplayStatus(project)}
                                                 </Badge>
                                             </TableCell>
 
@@ -701,7 +770,7 @@ export default function ProjectManagement() {
                                 <button
                                     key={project.projectId}
                                     type="button"
-                                    onClick={() => setSelectedProject(project)}
+                                    onClick={() => openProject(project)}
                                     className="w-full text-left"
                                 >
                                     <Card className="h-full overflow-hidden border-border/60 shadow-none transition-colors hover:bg-muted/20">
@@ -715,11 +784,15 @@ export default function ProjectManagement() {
                                         <CardHeader className="pb-3">
                                             <div className="min-w-0">
                                                 <CardTitle className="truncate text-sm">
-                                                    {project.projectName}
+                                                    {activeTab === "design"
+                                                        ? project.designName ?? "Design Inspiration"
+                                                        : project.projectName}
                                                 </CardTitle>
 
                                                 <CardDescription className="mt-1 truncate text-xs">
-                                                    {project.projectId}
+                                                    {activeTab === "design"
+                                                        ? project.projectName
+                                                        : project.projectId}
                                                 </CardDescription>
                                             </div>
                                         </CardHeader>
@@ -746,7 +819,11 @@ export default function ProjectManagement() {
                                                     {formatCost(project)}
                                                 </span>
                                                 <Badge variant="outline">
-                                                    {getProjectDisplayStatus(project)}
+                                                    {activeTab === "design"
+                                                        ? designFilter === "removed"
+                                                            ? "Removed"
+                                                            : project.isPublic ? "Public" : "Private"
+                                                        : getProjectDisplayStatus(project)}
                                                 </Badge>
                                             </div>
                                         </CardContent>
@@ -765,20 +842,23 @@ export default function ProjectManagement() {
             {/* PROJECT DETAILS MODAL */}
             <ProjectDetailsModal
                 project={selectedProject}
+                variant={selectedVariant}
                 onOpenChange={open => {
                     if (!open) {
                         setSelectedProject(null);
+                        setSelectedVariant("project");
                     }
                 }}
                 onReviewClientDesign={handleReviewClientDesign}
-                onProjectReviewed={(projectId, status) => {
+                onProjectReviewed={(projectId, status, designName) => {
                     setProjects(current => current.map(project =>
                         project.projectId === projectId
                             ? {
                                 ...project,
                                 projectStatus: status as AdminProject["projectStatus"],
                                 lifecycleStatus: status as AdminProject["lifecycleStatus"],
-                                isPublic: false
+                                isPublic: false,
+                                ...(designName ? { designName, removedAt: null } : {})
                             }
                             : project
                     ));
@@ -786,7 +866,8 @@ export default function ProjectManagement() {
                         ? {
                             ...current,
                             projectStatus: status as AdminProject["projectStatus"],
-                            isPublic: false
+                            isPublic: false,
+                            ...(designName ? { designName, removedAt: null } : {})
                         }
                         : current);
                 }}
@@ -798,6 +879,34 @@ export default function ProjectManagement() {
                     ));
                     setSelectedProject(current => current?.projectId === projectId
                         ? { ...current, isPublic }
+                        : current);
+                }}
+                onDesignNameChanged={(projectId, designName) => {
+                    setProjects(current => current.map(project =>
+                        project.projectId === projectId ? { ...project, designName } : project
+                    ));
+                    setSelectedProject(current => current?.projectId === projectId
+                        ? { ...current, designName }
+                        : current);
+                }}
+                onDesignRemoved={(projectId, designName, removedAt) => {
+                    setProjects(current => current.map(project =>
+                        project.projectId === projectId
+                            ? { ...project, designName, removedAt }
+                            : project
+                    ));
+                    setSelectedProject(current => current?.projectId === projectId
+                        ? { ...current, designName, removedAt }
+                        : current);
+                }}
+                onDesignRestored={(projectId, designName) => {
+                    setProjects(current => current.map(project =>
+                        project.projectId === projectId
+                            ? { ...project, designName, removedAt: null }
+                            : project
+                    ));
+                    setSelectedProject(current => current?.projectId === projectId
+                        ? { ...current, designName, removedAt: null }
                         : current);
                 }}
                 onDeadlineSaved={(projectId, deadline) => {

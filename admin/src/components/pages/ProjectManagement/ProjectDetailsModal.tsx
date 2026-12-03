@@ -6,15 +6,28 @@ import {
     DialogDescription,
     DialogTitle
 } from "@/components/ui/dialog";
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { toast } from "sonner";
 
 import {
     FolderOpen,
     Download,
     Save,
     Eye,
-    ChevronDown
+    ChevronDown,
+    RotateCcw,
+    Trash2
 } from "lucide-react";
 
 import type { AdminProject } from "../../../services/assets/projectService";
@@ -31,6 +44,9 @@ import {
     getTodayLocalDate,
     isValidProjectDeadline,
     normalizeProjectDeadlineForInput,
+    removeAdminDesignProject,
+    renameAdminDesignProject,
+    restoreAdminDesignProject,
     reviewAdminProject,
     setAdminProjectPublicVisibility,
     updateProjectDeadline
@@ -43,16 +59,21 @@ type Activity = Awaited<ReturnType<typeof getAdminProjectActivity>>;
 
 interface ProjectDetailsModalProps {
     project: AdminProject | null;
+    variant?: "project" | "design";
     onOpenChange: (open: boolean) => void;
     onReviewClientDesign: (project: AdminProject, snapshot?: "submitted" | "approved") => void;
-    onProjectReviewed?: (projectId: string, status: string) => void;
+    onProjectReviewed?: (projectId: string, status: string, designName?: string) => void;
     onPublicVisibilityChanged?: (projectId: string, isPublic: boolean) => void;
     onDeadlineSaved?: (projectId: string, deadline: string) => void;
+    onDesignNameChanged?: (projectId: string, designName: string) => void;
+    onDesignRemoved?: (projectId: string, designName: string, removedAt: string) => void;
+    onDesignRestored?: (projectId: string, designName: string) => void;
 }
 
 export default function ProjectDetailsModal({
     project,
     onOpenChange,
+    variant = "project",
     ...rest
 }: ProjectDetailsModalProps) {
     return (
@@ -70,6 +91,7 @@ export default function ProjectDetailsModal({
                     <ModalBody
                         key={project.projectId}
                         project={project}
+                        variant={variant}
                         onClose={() => onOpenChange(false)}
                         {...rest}
                     />
@@ -81,11 +103,15 @@ export default function ProjectDetailsModal({
 
 function ModalBody({
     project,
+    variant,
     onClose,
     onReviewClientDesign,
     onProjectReviewed,
     onPublicVisibilityChanged,
-    onDeadlineSaved
+    onDeadlineSaved,
+    onDesignNameChanged,
+    onDesignRemoved,
+    onDesignRestored
 }: Omit<ProjectDetailsModalProps, "project" | "onOpenChange"> & {
     project: AdminProject;
     onClose: () => void;
@@ -94,6 +120,10 @@ function ModalBody({
     const isSubmitted = status === "submitted";
     const isApproved = status === "approved";
     const isAdminManaged = project.workflowType === "admin-managed";
+    const consentGranted = project.publicConsent === true;
+    const isPublic = project.isPublic === true;
+    const isDesignVariant = variant === "design";
+    const isRemoved = Boolean(project.removedAt);
 
     // ---- Preview ----
     const [imgError, setImgError] = useState(false);
@@ -115,6 +145,11 @@ function ModalBody({
     const [reviewReason, setReviewReason] = useState("");
     const [reviewError, setReviewError] = useState("");
     const [reviewing, setReviewing] = useState(false);
+    const [designName, setDesignName] = useState(project.designName ?? "");
+    const [savingDesignName, setSavingDesignName] = useState(false);
+    const [designNameError, setDesignNameError] = useState("");
+    const [removalOpen, setRemovalOpen] = useState(false);
+    const [savingDesignState, setSavingDesignState] = useState(false);
 
     // ---- Public visibility ----
     const [savingVisibility, setSavingVisibility] = useState(false);
@@ -125,6 +160,7 @@ function ModalBody({
     const [activityError, setActivityError] = useState("");
 
     useEffect(() => {
+        if (isDesignVariant) return;
         let active = true;
         getAdminProjectActivity(project.projectId)
             .then(result => { if (active) setActivities(result); })
@@ -133,7 +169,18 @@ function ModalBody({
                 if (active) setActivityError("Activity could not be loaded.");
             });
         return () => { active = false; };
-    }, [project.projectId]);
+    }, [project.projectId, isDesignVariant]);
+
+    async function refreshActivity() {
+        if (isDesignVariant) return;
+        try {
+            setActivities(await getAdminProjectActivity(project.projectId));
+            setActivityError("");
+        } catch (error) {
+            console.error("Project changed, but activity could not be refreshed:", error);
+            setActivityError("Activity could not be refreshed.");
+        }
+    }
 
     async function handleDownloadPdf() {
         if (generatingPdf) return;
@@ -213,10 +260,16 @@ function ModalBody({
         setReviewing(true);
         setReviewError("");
         try {
-            await reviewAdminProject(project.projectId, action, reviewReason.trim());
+            const result = await reviewAdminProject(
+                project.projectId,
+                action,
+                reviewReason.trim(),
+                action === "approve" && consentGranted ? designName : undefined,
+            );
             onProjectReviewed?.(
                 project.projectId,
-                action === "approve" ? "approved" : "revision-requested"
+                action === "approve" ? "approved" : "revision-requested",
+                result.designName,
             );
             onClose();
         } catch (error) {
@@ -243,8 +296,62 @@ function ModalBody({
         }
     }
 
-    const consentGranted = project.publicConsent === true;
-    const isPublic = project.isPublic === true;
+    async function handleSaveDesignName() {
+        if (savingDesignName) return;
+        const nextName = designName.trim();
+        if (!nextName || nextName.length > 80) return;
+        setSavingDesignName(true);
+        setDesignNameError("");
+        try {
+            const result = await renameAdminDesignProject(project.projectId, nextName);
+            setDesignName(result.designName);
+            onDesignNameChanged?.(project.projectId, result.designName);
+            toast.success("Design name saved.");
+            await refreshActivity();
+        } catch (error) {
+            console.error("Failed to rename design project:", error);
+            const message = error instanceof Error ? error.message : "Unable to rename design project.";
+            setDesignNameError(message);
+            toast.error(message);
+        } finally {
+            setSavingDesignName(false);
+        }
+    }
+
+    async function handleRemoveDesign() {
+        if (savingDesignState) return;
+        setSavingDesignState(true);
+        try {
+            const result = await removeAdminDesignProject(project.projectId);
+            onDesignRemoved?.(project.projectId, result.designName, result.removedAt);
+            setDesignName(result.designName);
+            setRemovalOpen(false);
+            toast.success("Design removed from Design Projects.");
+            await refreshActivity();
+        } catch (error) {
+            console.error("Failed to remove design project:", error);
+            toast.error(error instanceof Error ? error.message : "Unable to remove design project.");
+        } finally {
+            setSavingDesignState(false);
+        }
+    }
+
+    async function handleRestoreDesign() {
+        if (savingDesignState) return;
+        setSavingDesignState(true);
+        try {
+            const result = await restoreAdminDesignProject(project.projectId);
+            onDesignRestored?.(project.projectId, result.designName);
+            setDesignName(result.designName);
+            toast.success("Design restored to Design Projects.");
+            await refreshActivity();
+        } catch (error) {
+            console.error("Failed to restore design project:", error);
+            toast.error(error instanceof Error ? error.message : "Unable to restore design project.");
+        } finally {
+            setSavingDesignState(false);
+        }
+    }
 
     // The one "open the design" button, labelled by what it will open.
     const viewDesign = isSubmitted
@@ -256,6 +363,7 @@ function ModalBody({
                 : null;
 
     return (
+        <>
         <div className="grid min-h-0 flex-1 md:grid-cols-[1.3fr_1fr]">
             {/* LEFT: preview + open design */}
             <div className="flex min-h-0 flex-col gap-4 border-b border-border/60 bg-muted/10 p-6 md:border-b-0 md:border-r">
@@ -295,6 +403,11 @@ function ModalBody({
                     <Badge variant="outline" className="mb-2 capitalize">
                         {status.replaceAll("-", " ")}
                     </Badge>
+                    {isDesignVariant && isRemoved && (
+                        <Badge variant="secondary" className="mb-2 ml-2">
+                            Removed
+                        </Badge>
+                    )}
                     <h2 className="break-words text-2xl font-semibold">{project.projectName}</h2>
                     <p className="mt-1 text-sm text-muted-foreground">
                         {project.ownerName || "Unknown user"} · Updated {formatProjectDate(project.updatedAt)}
@@ -349,7 +462,7 @@ function ModalBody({
 
                 {/* Key facts */}
                 <dl className="space-y-5">
-                    <div>
+                    {!isDesignVariant && <div>
                         <dt className="text-xs text-muted-foreground">Estimated cost</dt>
                         <dd className="mt-1 flex flex-wrap items-center justify-between gap-3">
                             <span className="text-lg font-medium">{formatCost(project)}</span>
@@ -367,9 +480,9 @@ function ModalBody({
                         {pdfError && (
                             <p className="mt-2 text-xs text-destructive" role="alert">{pdfError}</p>
                         )}
-                    </div>
+                    </div>}
 
-                    <div>
+                    {!isDesignVariant && <div>
                         <dt className="text-xs text-muted-foreground">Deadline (Philippine time)</dt>
                         <dd className="mt-1">
                             {!editingDeadline ? (
@@ -453,9 +566,9 @@ function ModalBody({
                                 <p className="mt-2 text-xs text-destructive" role="alert">{deadlineError}</p>
                             )}
                         </dd>
-                    </div>
+                    </div>}
 
-                    {project.deadlineExtensionRequest?.status === "pending" && (
+                    {!isDesignVariant && project.deadlineExtensionRequest?.status === "pending" && (
                         <div
                             role="status"
                             className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950"
@@ -484,12 +597,80 @@ function ModalBody({
                                         : "date unavailable"}`
                                     : "No consent"}
                             </dd>
+                            {isSubmitted && consentGranted && (
+                                <div className="mt-3 space-y-1">
+                                    <label
+                                        htmlFor="submitted-design-name"
+                                        className="block text-xs text-muted-foreground"
+                                    >
+                                        Design name (optional)
+                                    </label>
+                                    <input
+                                        id="submitted-design-name"
+                                        value={designName}
+                                        onChange={event => setDesignName(event.target.value)}
+                                        maxLength={80}
+                                        placeholder="Design Inspiration #12"
+                                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                                    />
+                                    <div className="flex items-start justify-between gap-2 text-[11px] text-muted-foreground">
+                                        <p>
+                                            Leave blank to use the default. You can rename it later in Design Projects. Don't include client names.
+                                        </p>
+                                        <span className="shrink-0">{designName.length}/80</span>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
                 </dl>
 
-                {/* Public visibility (approved projects only) */}
-                {isApproved && (
+                {isDesignVariant && isApproved && consentGranted && (
+                    <section className="space-y-3 rounded-lg border border-border/60 p-4">
+                        <div>
+                            <label
+                                htmlFor="approved-design-name"
+                                className="text-sm font-medium"
+                            >
+                                Design name
+                            </label>
+                            <input
+                                id="approved-design-name"
+                                value={designName}
+                                onChange={event => setDesignName(event.target.value)}
+                                maxLength={80}
+                                disabled={isRemoved || savingDesignName}
+                                className="mt-2 h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground disabled:opacity-50"
+                            />
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-muted-foreground">{designName.length}/80</span>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => void handleSaveDesignName()}
+                                    disabled={
+                                        isRemoved ||
+                                        savingDesignName ||
+                                        !designName.trim() ||
+                                        designName.trim().length > 80 ||
+                                        designName.trim() === (project.designName ?? "")
+                                    }
+                                >
+                                    <Save size={14} />
+                                    {savingDesignName ? "Saving..." : "Save"}
+                                </Button>
+                            </div>
+                            {designNameError && (
+                                <p role="alert" className="mt-2 text-xs text-destructive">
+                                    {designNameError}
+                                </p>
+                            )}
+                        </div>
+                    </section>
+                )}
+
+                {/* Public visibility (design projects only) */}
+                {isDesignVariant && isApproved && (
                     <section className="rounded-lg border border-border/60 p-4">
                         <div className="flex items-center justify-between gap-4">
                             <div className="min-w-0">
@@ -511,7 +692,7 @@ function ModalBody({
                                 aria-checked={isPublic}
                                 aria-label="Make approved project public"
                                 onClick={() => void handlePublicVisibilityChange(!isPublic)}
-                                disabled={savingVisibility || (!isPublic && !consentGranted)}
+                                disabled={savingVisibility || isRemoved || (!isPublic && !consentGranted)}
                                 className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-50 ${
                                     isPublic ? "bg-green-600" : "bg-gray-500"
                                 }`}
@@ -531,9 +712,62 @@ function ModalBody({
                     </section>
                 )}
 
-                <ActivityTimeline activities={activities} error={activityError} />
+                {!isDesignVariant && (
+                    <ActivityTimeline activities={activities} error={activityError} />
+                )}
+                {isDesignVariant && isApproved && consentGranted && (
+                    isRemoved ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="w-full"
+                            onClick={() => void handleRestoreDesign()}
+                            disabled={savingDesignState}
+                        >
+                            <RotateCcw size={14} />
+                            {savingDesignState ? "Restoring..." : "Restore to Design Projects"}
+                        </Button>
+                    ) : (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="w-full border-destructive/40 text-destructive hover:bg-destructive/5"
+                            onClick={() => setRemovalOpen(true)}
+                            disabled={savingDesignState}
+                        >
+                            <Trash2 size={14} />
+                            Remove from Design Projects
+                        </Button>
+                    )
+                )}
             </div>
         </div>
+        <AlertDialog open={removalOpen} onOpenChange={open => {
+            if (!savingDesignState) setRemovalOpen(open);
+        }}>
+            <AlertDialogContent>
+                <AlertDialogHeader>
+                    <AlertDialogTitle>Remove from Design Projects?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                        This design will no longer appear in Design Projects or in clients' Design Inspirations. The client's approved project is not changed, and you can restore it anytime from the Removed filter.
+                    </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                    <AlertDialogCancel disabled={savingDesignState}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                        onClick={event => {
+                            event.preventDefault();
+                            void handleRemoveDesign();
+                        }}
+                        disabled={savingDesignState}
+                        className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    >
+                        {savingDesignState ? "Removing..." : "Remove"}
+                    </AlertDialogAction>
+                </AlertDialogFooter>
+            </AlertDialogContent>
+        </AlertDialog>
+        </>
     );
 }
 
@@ -553,6 +787,9 @@ const ACTION_LABELS: Record<string, string> = {
     "revision-requested": "Changes requested",
     "submitted": "Design submitted",
     "submit": "Design submitted",
+    "design-renamed": "Design renamed",
+    "design-removed": "Design removed",
+    "design-restored": "Design restored",
     "created": "Project created",
     "assigned": "Project assigned"
 };

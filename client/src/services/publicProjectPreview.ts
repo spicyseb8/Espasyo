@@ -84,7 +84,8 @@ export async function getPublicProjectPreview(
     if (
         result.publicId !== publicId ||
         typeof result.title !== "string" ||
-        !/^Design Inspiration #\d+$/.test(result.title) ||
+        !result.title.trim() ||
+        result.title.length > 80 ||
         !isPublicProjectSceneData(result.projectData) ||
         (result.projectData.submissionAssetManifest !== undefined &&
             !isPublicAssetLookup(result.projectData.submissionAssetManifest))

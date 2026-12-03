@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
-import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 
 import {
   adminAuth,
@@ -71,6 +71,7 @@ import {
   getPublicGalleryPageOptions,
   hasApprovedConsentSnapshot,
   isPubliclyEligibleProject,
+  isRemovedDesignProject,
   isSafePublicThumbnailPath,
 } from "./public-project-access.js";
 
@@ -83,8 +84,52 @@ const DRAFTS = "adminManagedFloorPlanDrafts";
 const PROJECT_ACTIVITY = "projectActivity";
 const PROJECT_VERSIONS = "projectVersions";
 const PROJECT_SUBMISSIONS = "projectSubmissions";
+const DESIGN_PROJECTS = "designProjects";
+const PUBLIC_DESIGN_COUNTER = "public-design-inspirations";
 const MAX_STRUCTURE_BYTES = 10 * 1024 * 1024;
 const SUBMISSION_ASSET_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function getDefaultDesignName(project, fallbackNumber = 1) {
+  const number = Number.isSafeInteger(project?.publicNumber) && project.publicNumber > 0
+    ? project.publicNumber
+    : fallbackNumber;
+  return `Design Inspiration #${number}`;
+}
+
+function getNextDesignNumber(counterSnapshot, minimum = 0) {
+  const previousNumber = counterSnapshot.exists
+    ? Number(counterSnapshot.data().lastSequence ?? 0)
+    : 0;
+  if (
+    !Number.isSafeInteger(previousNumber) ||
+    previousNumber < 0 ||
+    !Number.isSafeInteger(minimum) ||
+    minimum < 0
+  ) {
+    throw httpError(500, "The public design number counter is invalid.");
+  }
+  const nextNumber = Math.max(previousNumber, minimum) + 1;
+  if (!Number.isSafeInteger(nextNumber)) {
+    throw httpError(500, "Unable to generate another public design number.");
+  }
+  return nextNumber;
+}
+
+async function getDesignProjectRecords(projectIds) {
+  const records = new Map();
+  const collection = adminDb.collection(DESIGN_PROJECTS);
+  for (let index = 0; index < projectIds.length; index += 500) {
+    const references = projectIds
+      .slice(index, index + 500)
+      .map(projectId => collection.doc(projectId));
+    if (references.length === 0) continue;
+    const snapshots = await adminDb.getAll(...references);
+    for (const snapshot of snapshots) {
+      if (snapshot.exists) records.set(snapshot.id, snapshot.data());
+    }
+  }
+  return records;
+}
 
 async function sendWorkflowNotification({ eventKey, eventType, category = "Projects", title, message, actor, projectId, recipients, clientAction }) {
   try {
@@ -458,10 +503,19 @@ async function searchClients(req, res) {
   }
 }
 
-function mapProject(document, ownerNames, creatorNames, assignmentByPlan, ownerEmails = new Map()) {
+function mapProject(
+  document,
+  ownerNames,
+  creatorNames,
+  assignmentByPlan,
+  ownerEmails = new Map(),
+  designProject = null,
+  fallbackDesignNumber = 1,
+) {
   const data = document.data();
   const projectId = typeof data.projectId === "string" ? data.projectId : document.id;
   const isManaged = data.workflowType === "admin-managed";
+  const isDesignProject = getProjectStatus(data) === "approved" && data.publicConsent === true;
   return {
     projectId,
     projectName: typeof data.projectName === "string" ? data.projectName : "Unnamed Project",
@@ -500,6 +554,14 @@ function mapProject(document, ownerNames, creatorNames, assignmentByPlan, ownerE
     publicConsent: data.publicConsent === true,
     publicConsentAt: timestampToIso(data.publicConsentAt),
     isPublic: data.isPublic === true,
+    ...(isDesignProject ? {
+      designName: typeof designProject?.designName === "string" && designProject.designName.trim()
+        ? designProject.designName.trim()
+        : getDefaultDesignName(data, fallbackDesignNumber),
+      removedAt: designProject?.removedAt == null
+        ? null
+        : timestampToIso(designProject.removedAt),
+    } : {}),
     currentDesignVersionId: typeof data.currentDesignVersionId === "string" ? data.currentDesignVersionId : undefined,
     currentDesignVersionNumber: Number.isSafeInteger(data.currentDesignVersionNumber)
       ? data.currentDesignVersionNumber
@@ -591,8 +653,66 @@ async function getAdminProjects(req, res, includeDrafts) {
         assignmentByPlan.set(assignment.draftId, assignment.draftId);
       }
     }
+    const designProjectDocs = projectsSnapshot.docs.filter(document => {
+      const data = document.data();
+      return getProjectStatus(data) === "approved" && data.publicConsent === true;
+    });
+    const designProjectIds = designProjectDocs.map(document =>
+      typeof document.data().projectId === "string" ? document.data().projectId : document.id
+    );
+    const designProjects = await getDesignProjectRecords(designProjectIds);
+    const needsFallbackNumber = designProjectDocs.some(document => {
+      const projectId = typeof document.data().projectId === "string"
+        ? document.data().projectId
+        : document.id;
+      const data = document.data();
+      const record = designProjects.get(projectId);
+      return !record?.designName?.trim() &&
+        !(Number.isSafeInteger(data.publicNumber) && data.publicNumber > 0);
+    });
+    const counterSnapshot = needsFallbackNumber
+      ? await adminDb.collection("idCounters").doc(PUBLIC_DESIGN_COUNTER).get()
+      : null;
+    let fallbackNumber = counterSnapshot?.exists
+      ? Number(counterSnapshot.data().lastSequence ?? 0)
+      : 0;
+    if (!Number.isSafeInteger(fallbackNumber) || fallbackNumber < 0) {
+      throw httpError(500, "The public design number counter is invalid.");
+    }
+    for (const document of designProjectDocs) {
+      const data = document.data();
+      if (Number.isSafeInteger(data.publicNumber) && data.publicNumber > fallbackNumber) {
+        fallbackNumber = data.publicNumber;
+      }
+    }
+    const fallbackNumbers = new Map();
+    for (const document of [...designProjectDocs].sort((first, second) =>
+      first.id.localeCompare(second.id)
+    )) {
+      const data = document.data();
+      const projectId = typeof data.projectId === "string" ? data.projectId : document.id;
+      if (
+        !designProjects.get(projectId)?.designName?.trim() &&
+        !(Number.isSafeInteger(data.publicNumber) && data.publicNumber > 0)
+      ) {
+        fallbackNumbers.set(projectId, ++fallbackNumber);
+      }
+    }
     const projects = projectsSnapshot.docs
-      .map(document => mapProject(document, ownerNames, creatorNames, assignmentByPlan, ownerEmails))
+      .map(document => {
+        const projectId = typeof document.data().projectId === "string"
+          ? document.data().projectId
+          : document.id;
+        return mapProject(
+          document,
+          ownerNames,
+          creatorNames,
+          assignmentByPlan,
+          ownerEmails,
+          designProjects.get(projectId) ?? null,
+          fallbackNumbers.get(projectId) ?? 1,
+        );
+      })
       .filter(project =>
         !includeDrafts ||
         (project.workflowType === "admin-managed" && project.structuralStatus === "draft")
@@ -674,7 +794,22 @@ async function getProject(req, res) {
     }
     const ownerId = snapshot.data().ownerId;
     const assignmentByPlan = new Map([[projectId, assignmentSnapshot.exists ? projectId : null]]);
-    return res.json({ success: true, project: mapProject(snapshot, ownerNames, creatorNames, assignmentByPlan) });
+    const designProjects = await getDesignProjectRecords(
+      getProjectStatus(snapshot.data()) === "approved" && snapshot.data().publicConsent === true
+        ? [projectId]
+        : [],
+    );
+    return res.json({
+      success: true,
+      project: mapProject(
+        snapshot,
+        ownerNames,
+        creatorNames,
+        assignmentByPlan,
+        new Map(),
+        designProjects.get(projectId) ?? null,
+      ),
+    });
   } catch (error) {
     return sendFailure(res, error, "Unable to load project.");
   }
@@ -719,8 +854,28 @@ async function getAdminAccountProjects(req, res) {
         : document.id;
       return [projectId, assignmentSnapshots[index].exists ? projectId : null];
     }));
+    const designProjectDocs = projectsSnapshot.docs.filter(document => {
+      const data = document.data();
+      return getProjectStatus(data) === "approved" && data.publicConsent === true;
+    });
+    const designProjectIds = designProjectDocs.map(document =>
+      typeof document.data().projectId === "string" ? document.data().projectId : document.id
+    );
+    const designProjects = await getDesignProjectRecords(designProjectIds);
     const projects = projectsSnapshot.docs
-      .map(document => mapProject(document, ownerNames, creatorNames, assignmentByPlan))
+      .map(document => {
+        const projectId = typeof document.data().projectId === "string"
+          ? document.data().projectId
+          : document.id;
+        return mapProject(
+          document,
+          ownerNames,
+          creatorNames,
+          assignmentByPlan,
+          new Map(),
+          designProjects.get(projectId) ?? null,
+        );
+      })
       .sort((first, second) =>
         new Date(second.updatedAt ?? 0).getTime() - new Date(first.updatedAt ?? 0).getTime()
       );
@@ -1840,6 +1995,9 @@ async function getEligiblePublicProject(publicId, viewerUid) {
   const document = snapshot.docs[0];
   const data = document.data();
   if (!isPubliclyEligibleProject(data, viewerUid)) return null;
+  const designSnapshot = await adminDb.collection(DESIGN_PROJECTS).doc(document.id).get();
+  const designProject = designSnapshot.exists ? designSnapshot.data() : null;
+  if (isRemovedDesignProject(designProject)) return null;
   const submissionId = normalizedString(data.approvedSubmissionId);
   if (!submissionId) return null;
   const submissionSnapshot = await adminDb.collection(PROJECT_SUBMISSIONS)
@@ -1847,7 +2005,7 @@ async function getEligiblePublicProject(publicId, viewerUid) {
     .get();
   const submissionRecord = submissionSnapshot.exists ? submissionSnapshot.data() : null;
   if (!hasApprovedConsentSnapshot(data, document.id, submissionRecord)) return null;
-  return { document, data, projectId: document.id, submissionRecord };
+  return { document, data, projectId: document.id, submissionRecord, designProject };
 }
 
 async function ensurePublicNumber(projectReference, publicId, viewerUid) {
@@ -1920,10 +2078,18 @@ async function listPublicProjects(req, res) {
         break;
       }
 
+      const eligibleDocuments = snapshot.docs.filter(document =>
+        isPubliclyEligibleProject(document.data(), req.clientUser.uid)
+      );
+      const designProjects = await getDesignProjectRecords(
+        eligibleDocuments.map(document => document.id),
+      );
       for (const document of snapshot.docs) {
         const data = document.data();
         scanSnapshot = document;
         if (!isPubliclyEligibleProject(data, req.clientUser.uid)) continue;
+        const designProject = designProjects.get(document.id) ?? null;
+        if (isRemovedDesignProject(designProject)) continue;
         const submissionId = normalizedString(data.approvedSubmissionId);
         if (!submissionId) continue;
         const submission = await adminDb.collection(PROJECT_SUBMISSIONS)
@@ -1944,7 +2110,14 @@ async function listPublicProjects(req, res) {
         if (publicNumber === null) continue;
         const [entry] = createPublicGalleryItems([{
           projectId: document.id,
-          data: { ...data, publicNumber },
+          designProject,
+          data: {
+            ...data,
+            publicNumber,
+            ...(typeof designProject?.designName === "string"
+              ? { designName: designProject.designName }
+              : {}),
+          },
         }], req.clientUser.uid);
         if (entry) pageEntries.push(entry);
         if (pageEntries.length > limit) break;
@@ -2084,17 +2257,24 @@ async function getPublicProjectPreview(req, res) {
       return publicProjectNotFound(res);
     }
 
-    const currentSnapshot = await eligible.document.ref.get();
+    const [currentSnapshot, currentDesignSnapshot] = await Promise.all([
+      eligible.document.ref.get(),
+      adminDb.collection(DESIGN_PROJECTS).doc(eligible.projectId).get(),
+    ]);
     if (
       !currentSnapshot.exists ||
       !isPubliclyEligibleProject(currentSnapshot.data(), req.clientUser.uid) ||
       currentSnapshot.data().publicId !== publicId ||
-      currentSnapshot.data().approvedSubmissionId !== project.approvedSubmissionId
+      currentSnapshot.data().approvedSubmissionId !== project.approvedSubmissionId ||
+      isRemovedDesignProject(
+        currentDesignSnapshot.exists ? currentDesignSnapshot.data() : null,
+      )
     ) {
       return publicProjectNotFound(res);
     }
 
-    const title = `Design Inspiration #${publicNumber}`;
+    const title = normalizedString(eligible.designProject?.designName) ||
+      getDefaultDesignName(project, publicNumber);
     const signedAssetManifest = assetManifest
       ? await attachSubmissionAssetDownloadUrls(
         assetManifest,
@@ -2143,11 +2323,17 @@ async function getPublicProjectThumbnail(req, res) {
       return publicProjectNotFound(res);
     }
     const [contents] = await file.download();
-    const currentSnapshot = await eligible.document.ref.get();
+    const [currentSnapshot, currentDesignSnapshot] = await Promise.all([
+      eligible.document.ref.get(),
+      adminDb.collection(DESIGN_PROJECTS).doc(eligible.projectId).get(),
+    ]);
     if (
       !currentSnapshot.exists ||
       !isPubliclyEligibleProject(currentSnapshot.data(), req.clientUser.uid) ||
-      currentSnapshot.data().publicId !== eligible.data.publicId
+      currentSnapshot.data().publicId !== eligible.data.publicId ||
+      isRemovedDesignProject(
+        currentDesignSnapshot.exists ? currentDesignSnapshot.data() : null,
+      )
     ) {
       return publicProjectNotFound(res);
     }
@@ -2502,11 +2688,24 @@ async function reviewSubmittedProject(req, res) {
   const projectId = normalizedString(req.params.projectId);
   const action = req.body?.action;
   const reason = normalizedString(req.body?.reason);
+  const rawDesignName = req.body?.designName;
   const reference = adminDb.collection(PROJECTS).doc(projectId);
+  const designReference = adminDb.collection(DESIGN_PROJECTS).doc(projectId);
+  const counterReference = adminDb.collection("idCounters").doc(PUBLIC_DESIGN_COUNTER);
   try {
     if (!projectId) throw httpError(400, "Project ID is required.");
     if (!["approve", "request-revision"].includes(action)) {
       throw httpError(400, "Choose approve or request-revision.");
+    }
+    let designName = "";
+    if (action === "approve") {
+      if (rawDesignName !== undefined && typeof rawDesignName !== "string") {
+        throw httpError(400, "Design name must be text.");
+      }
+      designName = typeof rawDesignName === "string" ? rawDesignName.trim() : "";
+      if (designName.length > 80) {
+        throw httpError(400, "Design name must be 80 characters or fewer.");
+      }
     }
     if (action === "request-revision" && (!reason || reason.length > 2000)) {
       throw httpError(400, "Revision feedback is required and must be 2,000 characters or fewer.");
@@ -2519,6 +2718,15 @@ async function reviewSubmittedProject(req, res) {
       if (!canTransitionProject(status, action)) {
         throw httpError(409, "Only a submitted project can be approved or returned for revision.");
       }
+      const consentGranted = action === "approve" && project.publicConsent === true;
+      const designSnapshot = consentGranted
+        ? await transaction.get(designReference)
+        : null;
+      const counterSnapshot = consentGranted &&
+        !designSnapshot.exists &&
+        !designName
+        ? await transaction.get(counterReference)
+        : null;
       const update = {
         projectStatus: action === "approve" ? "approved" : "revision-requested",
         ...getProjectReviewVisibilityUpdate(action),
@@ -2549,6 +2757,36 @@ async function reviewSubmittedProject(req, res) {
         });
       }
       transaction.set(reference, update, { merge: true });
+      let approvedDesignName;
+      if (consentGranted) {
+        if (designSnapshot.exists) {
+          approvedDesignName = normalizedString(designSnapshot.data().designName) ||
+            getDefaultDesignName(project);
+        } else {
+          let nextNumber;
+          if (!designName) {
+            nextNumber = getNextDesignNumber(
+              counterSnapshot,
+              Number.isSafeInteger(project.publicNumber) && project.publicNumber > 0
+                ? project.publicNumber
+                : 0,
+            );
+            transaction.set(counterReference, {
+              lastSequence: nextNumber,
+              updatedAt: FieldValue.serverTimestamp(),
+            }, { merge: true });
+          }
+          approvedDesignName = designName || `Design Inspiration #${nextNumber}`;
+          transaction.create(designReference, {
+            projectId,
+            designName: approvedDesignName,
+            removedAt: null,
+            removedBy: null,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
       recordProjectActivity(
         transaction,
         projectId,
@@ -2568,6 +2806,7 @@ async function reviewSubmittedProject(req, res) {
         submittedSubmissionId: project.submittedSubmissionId,
         ownerId: project.ownerId,
         projectName: project.projectName,
+        designName: approvedDesignName,
       };
     });
     await notifyProjectAdmins({
@@ -2667,6 +2906,184 @@ async function updateProjectPublicVisibility(req, res) {
     return res.json({ success: true, ...result });
   } catch (error) {
     return sendFailure(res, error, "Unable to update project public visibility.");
+  }
+}
+
+function assertDesignProjectEligible(project) {
+  if (getProjectStatus(project) !== "approved" || project.publicConsent !== true) {
+    throw httpError(400, "Only approved projects with public sharing consent can be managed as design projects.");
+  }
+}
+
+async function renameDesignProject(req, res) {
+  const projectId = normalizedString(req.params.projectId);
+  const rawName = req.body?.designName;
+  const designName = typeof rawName === "string" ? rawName.trim() : "";
+  const projectReference = adminDb.collection(PROJECTS).doc(projectId);
+  const designReference = adminDb.collection(DESIGN_PROJECTS).doc(projectId);
+  try {
+    if (!projectId) throw httpError(400, "Project ID is required.");
+    if (typeof rawName !== "string" || !designName || designName.length > 80) {
+      throw httpError(400, "Design name is required and must be 80 characters or fewer.");
+    }
+
+    const result = await adminDb.runTransaction(async transaction => {
+      const [projectSnapshot, designSnapshot] = await Promise.all([
+        transaction.get(projectReference),
+        transaction.get(designReference),
+      ]);
+      if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
+      const project = projectSnapshot.data();
+      assertDesignProjectEligible(project);
+      if (designSnapshot.exists && designSnapshot.data().removedAt != null) {
+        throw httpError(400, "Removed design projects cannot be renamed.");
+      }
+
+      const oldName = normalizedString(designSnapshot.data()?.designName) ||
+        getDefaultDesignName(project);
+      transaction.set(designReference, {
+        projectId,
+        designName,
+        removedAt: designSnapshot.data()?.removedAt ?? null,
+        removedBy: designSnapshot.data()?.removedBy ?? null,
+        ...(!designSnapshot.data()?.createdAt
+          ? { createdAt: FieldValue.serverTimestamp() }
+          : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      recordProjectActivity(transaction, projectId, req.adminUser, "design-renamed", {
+        targetUserUid: project.ownerId,
+        projectName: project.projectName,
+        previousValue: { designName: oldName },
+        newValue: { designName },
+      });
+      return { designName };
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendFailure(res, error, "Unable to rename design project.");
+  }
+}
+
+async function removeDesignProject(req, res) {
+  const projectId = normalizedString(req.params.projectId);
+  const projectReference = adminDb.collection(PROJECTS).doc(projectId);
+  const designReference = adminDb.collection(DESIGN_PROJECTS).doc(projectId);
+  const counterReference = adminDb.collection("idCounters").doc(PUBLIC_DESIGN_COUNTER);
+  try {
+    if (!projectId) throw httpError(400, "Project ID is required.");
+    const result = await adminDb.runTransaction(async transaction => {
+      const [projectSnapshot, designSnapshot] = await Promise.all([
+        transaction.get(projectReference),
+        transaction.get(designReference),
+      ]);
+      if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
+      const project = projectSnapshot.data();
+      assertDesignProjectEligible(project);
+      if (designSnapshot.exists && designSnapshot.data().removedAt != null) {
+        throw httpError(400, "Design project is already removed.");
+      }
+
+      const needsNumber = !designSnapshot.exists &&
+        !(Number.isSafeInteger(project.publicNumber) && project.publicNumber > 0);
+      const counterSnapshot = needsNumber
+        ? await transaction.get(counterReference)
+        : null;
+      const removedAt = Timestamp.now();
+      const generatedNumber = needsNumber
+        ? getNextDesignNumber(
+          counterSnapshot,
+          Number.isSafeInteger(project.publicNumber) && project.publicNumber > 0
+            ? project.publicNumber
+            : 0,
+        )
+        : null;
+      const designName = normalizedString(designSnapshot.data()?.designName) ||
+        getDefaultDesignName(project, generatedNumber ?? 1);
+      if (!designSnapshot.exists && needsNumber) {
+        transaction.set(counterReference, {
+          lastSequence: generatedNumber,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      }
+      if (designSnapshot.exists) {
+        transaction.set(designReference, {
+          projectId,
+          designName,
+          ...(!designSnapshot.data().createdAt
+            ? { createdAt: FieldValue.serverTimestamp() }
+            : {}),
+          removedAt,
+          removedBy: req.adminUser.uid,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+      } else {
+        transaction.create(designReference, {
+          projectId,
+          designName,
+          removedAt,
+          removedBy: req.adminUser.uid,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      recordProjectActivity(transaction, projectId, req.adminUser, "design-removed", {
+        targetUserUid: project.ownerId,
+        projectName: project.projectName,
+        previousValue: { designName },
+        newValue: { removedAt: removedAt.toDate().toISOString() },
+      });
+      return {
+        designName,
+        removedAt: removedAt.toDate().toISOString(),
+        removedBy: req.adminUser.uid,
+      };
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendFailure(res, error, "Unable to remove design project.");
+  }
+}
+
+async function restoreDesignProject(req, res) {
+  const projectId = normalizedString(req.params.projectId);
+  const projectReference = adminDb.collection(PROJECTS).doc(projectId);
+  const designReference = adminDb.collection(DESIGN_PROJECTS).doc(projectId);
+  try {
+    if (!projectId) throw httpError(400, "Project ID is required.");
+    const result = await adminDb.runTransaction(async transaction => {
+      const [projectSnapshot, designSnapshot] = await Promise.all([
+        transaction.get(projectReference),
+        transaction.get(designReference),
+      ]);
+      if (!projectSnapshot.exists) throw httpError(404, "Project does not exist.");
+      assertDesignProjectEligible(projectSnapshot.data());
+      if (!designSnapshot.exists || designSnapshot.data().removedAt == null) {
+        throw httpError(400, "Design project is not removed.");
+      }
+      const designName = normalizedString(designSnapshot.data().designName) ||
+        getDefaultDesignName(projectSnapshot.data());
+      transaction.set(designReference, {
+        projectId,
+        designName,
+        ...(!designSnapshot.data().createdAt
+          ? { createdAt: FieldValue.serverTimestamp() }
+          : {}),
+        removedAt: null,
+        removedBy: null,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      recordProjectActivity(transaction, projectId, req.adminUser, "design-restored", {
+        targetUserUid: projectSnapshot.data().ownerId,
+        projectName: projectSnapshot.data().projectName,
+        previousValue: { removedAt: timestampToIso(designSnapshot.data().removedAt) },
+        newValue: { designName },
+      });
+      return { designName, removedAt: null };
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return sendFailure(res, error, "Unable to restore design project.");
   }
 }
 
@@ -2818,6 +3235,9 @@ router.post("/projects/:projectId/submission-agreement", authenticateClient, ack
 router.post("/projects/:projectId/submit", authenticateClient, submitClientProject);
 router.post("/admin/projects/:projectId/review", requireRole("admin", "superadmin"), reviewSubmittedProject);
 router.patch("/admin/projects/:projectId/public-visibility", requireRole("admin", "superadmin"), updateProjectPublicVisibility);
+router.patch("/projects/:projectId/design-name", requireRole("admin", "superadmin"), renameDesignProject);
+router.post("/projects/:projectId/design-removal", requireRole("admin", "superadmin"), removeDesignProject);
+router.post("/projects/:projectId/design-restore", requireRole("admin", "superadmin"), restoreDesignProject);
 router.get("/admin/projects/:projectId/activity", requireRole("admin", "superadmin"), getProjectActivity);
 router.get("/projects/:projectId/activity", authenticateClient, getClientProjectActivity);
 export default router;
