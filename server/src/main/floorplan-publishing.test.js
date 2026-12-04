@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   commitPublishedFloorPlan,
   createPublishedFloorPlanRecord,
+  hasConfirmedFloorPlanLayout,
   hasProjectIdCollision,
   isDraftPublishSnapshotCurrent,
   isProjectStructureSnapshotCurrent,
@@ -19,6 +20,26 @@ const DEADLINE = "2026-12-01T18:00";
 const PUBLISHED_PATH =
   `projects/${OWNER_ID}/${PROJECT_ID}/published-r3-123e4567-e89b-42d3-a456-426614174000.json`;
 let activitySequence = 0;
+
+test("publishing requires a confirmed layout on every floor", () => {
+  const projectData = {
+    layoutConfirmed: true,
+    floors: [
+      { structure: { layoutConfirmed: true } },
+      { structure: { layoutConfirmed: true } },
+    ],
+  };
+  assert.equal(hasConfirmedFloorPlanLayout(projectData), true);
+  assert.equal(
+    hasConfirmedFloorPlanLayout({
+      ...projectData,
+      floors: [...projectData.floors, { structure: { layoutConfirmed: false } }],
+    }),
+    false,
+  );
+  assert.equal(hasConfirmedFloorPlanLayout({ ...projectData, layoutConfirmed: false }), false);
+  assert.equal(hasConfirmedFloorPlanLayout({ layoutConfirmed: true, floors: [] }), false);
+});
 
 test("publishing rejects a stale draft revision or storage path", () => {
   const initial = { structuralRevision: 3, draftJsonPath: "draft-r3.json" };

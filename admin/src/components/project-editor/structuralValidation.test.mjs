@@ -282,8 +282,15 @@ test("intentional open ends are not warned while nearby endpoints remain warning
     const result = validateManagedStructure(structure);
     assert.equal(result.errorCount, 0);
     assert.equal(issue(result, "open-room-boundary"), undefined);
-    assert.ok(issue(result, "nearby-wall-endpoints"));
-    assert.equal(result.canConfirm, true);
+    const nearbyWarnings = result.issues.filter(item =>
+        item.code === "nearby-wall-endpoints" || item.code === "nearby-wall-endpoint"
+    );
+    assert.ok(nearbyWarnings.length > 0);
+    for (const warning of nearbyWarnings) {
+        assert.doesNotMatch(warning.message, /near-a|near-b|nearby|host/);
+        assert.match(warning.message, /Connect|move/);
+    }
+    assert.equal(result.canConfirm, false);
 });
 
 test("valid nested rooms are not warned; invalid closed loops still block", () => {
@@ -347,7 +354,11 @@ test("a free endpoint near a wall interior is reported as a likely missed connec
     ]);
 
     const result = validateManagedStructure(structure);
-    assert.equal(issue(result, "nearby-wall-endpoint")?.severity, "warning");
+    const warning = issue(result, "nearby-wall-endpoint");
+    assert.ok(warning);
+    assert.equal(warning.severity, "warning");
+    assert.doesNotMatch(warning.message, /nearby-a|nearby-b|host/);
+    assert.match(warning.message, /wall endpoint is close to another wall/);
     assert.equal(issue(result, "open-room-boundary"), undefined);
 });
 

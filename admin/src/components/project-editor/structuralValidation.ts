@@ -61,6 +61,12 @@ function planarWallLength(wall: StructureWall): number {
     );
 }
 
+function formatDistance(distance: number): string {
+    return distance < 1
+        ? `${(distance * 100).toFixed(1)} cm`
+        : `${distance.toFixed(2)} m`;
+}
+
 function safeLocation(point: { x: number; z: number }): { x: number; z: number } {
     return {
         x: Number.isFinite(point.x) ? point.x : 0,
@@ -459,7 +465,7 @@ function validateWalls(
                 { wallIds: [wall.id], cornerIds: [wall.start.id, wall.end.id] }));
         } else if (length < MIN_WALL_LENGTH) {
             add(createIssue(floorId, "short-wall", "warning",
-                `Wall ${wall.id} is only ${length.toFixed(3)} m long.`,
+                `A wall is very short (${formatDistance(length)}). Extend it or remove it if unintended.`,
                 locationOfWall(wall),
                 { wallIds: [wall.id], cornerIds: [wall.start.id, wall.end.id] }));
         }
@@ -477,7 +483,7 @@ function validateWalls(
     for (const corner of structure.corners) {
         if (!referencedCornerIds.has(corner.id)) {
             add(createIssue(floorId, "orphaned-corner", "warning",
-                `Corner ${corner.id} is not connected to a wall.`,
+                "A corner is not connected to any wall. Connect it to a wall or remove it.",
                 { x: corner.position.x, z: corner.position.z },
                 { cornerIds: [corner.id] }));
         }
@@ -560,7 +566,7 @@ function validateWalls(
             const gap = pointDistance(first.endpoint.position, second.endpoint.position);
             if (gap <= GEOMETRY_TOLERANCE || gap > gapDistance) continue;
             add(createIssue(floorId, "nearby-wall-endpoints", "warning",
-                `Free wall endpoints ${first.endpoint.id} and ${second.endpoint.id} are ${gap.toFixed(3)} m apart.`,
+                `Two wall endpoints are close but not connected (${formatDistance(gap)} apart). Connect them if they should meet, or move them farther apart.`,
                 {
                     x: (first.endpoint.position.x + second.endpoint.position.x) / 2,
                     z: (first.endpoint.position.z + second.endpoint.position.z) / 2
@@ -600,7 +606,7 @@ function validateWalls(
             if (gap <= GEOMETRY_TOLERANCE || gap > gapDistance) continue;
 
             add(createIssue(floorId, "nearby-wall-endpoint", "warning",
-                `Free wall endpoint ${endpoint.id} is ${gap.toFixed(3)} m from wall ${targetWall.id}.`,
+                `A wall endpoint is close to another wall (${formatDistance(gap)} away). Connect or split them if they should meet, or move the endpoint farther away.`,
                 {
                     x: (endpoint.position.x + projection.x) / 2,
                     z: (endpoint.position.z + projection.z) / 2
@@ -615,12 +621,12 @@ function validateWalls(
     for (const [wallId, finishes] of Object.entries(structure.wallFinishes)) {
         if (!wallIds.has(wallId)) {
             add(createIssue(floorId, "orphaned-wall-finish", "warning",
-                `Wall finish data references missing wall ${wallId}.`,
+                "A wall finish is assigned to a wall that no longer exists. Reassign or remove the finish.",
                 { x: 0, z: 0 },
                 { wallIds: [wallId] }));
         } else if (Object.values(finishes).some(value => !value)) {
             add(createIssue(floorId, "invalid-wall-finish", "warning",
-                `Wall ${wallId} has an empty finish assignment.`,
+                "A wall has an empty finish assignment. Choose a finish or remove the empty assignment.",
                 locationOfWall(wallIds.get(wallId)![0]),
                 { wallIds: [wallId] }));
         }
@@ -750,7 +756,7 @@ function validateRooms(
             !materialId.trim()
         ) continue;
         add(createIssue(floorId, "orphaned-room-floor-finish", "warning",
-            `Floor finish assignment for room region ${roomId} no longer matches a detected wall-bounded room. The assignment is preserved; reassign it to a current region if needed.`,
+            "A floor finish assignment no longer matches an existing room. The assignment is preserved; reassign it to a current room if needed.",
             orphanedFinishLocation,
             { roomIds: [roomId] }));
     }
@@ -1009,7 +1015,7 @@ export function validateStructuralLayout(
         errorCount,
         warningCount,
         hasBlockingErrors: errorCount > 0,
-        canConfirm: errorCount === 0
+        canConfirm: errorCount === 0 && warningCount === 0
     };
 }
 

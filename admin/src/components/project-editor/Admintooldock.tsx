@@ -66,6 +66,7 @@ interface AdminToolDockProps {
     staircaseShape: StaircaseShape;
     staircaseTurnDirection: StaircaseTurnDirection;
     staircasePlacementMessage: string | null;
+    canConfirmLayout: boolean;
     onToolChange: (tool: AdminStructuralTool) => void;
     onBlueprintUpload: (event: ChangeEvent<HTMLInputElement>) => void;
     onBlueprintRemove: () => void;
@@ -238,6 +239,7 @@ export default function AdminToolDock({
     staircaseShape,
     staircaseTurnDirection,
     staircasePlacementMessage,
+    canConfirmLayout,
     onToolChange,
     onBlueprintUpload,
     onBlueprintRemove,
@@ -564,6 +566,10 @@ export default function AdminToolDock({
                             label="Confirm layout"
                             icon={<Check size={20} />}
                             variant="confirm"
+                            disabled={readOnly || !canConfirmLayout}
+                            title={canConfirmLayout
+                                ? "Confirm layout"
+                                : "Resolve structural errors on every floor before confirming layout."}
                             onClick={confirmLayout}
                         />
                     </>

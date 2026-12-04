@@ -14,6 +14,23 @@ export function hasProjectIdCollision(projectSnapshot, assignmentSnapshot) {
   return projectSnapshot.exists || assignmentSnapshot.exists;
 }
 
+export function hasConfirmedFloorPlanLayout(projectData) {
+  if (!projectData || typeof projectData !== "object" || Array.isArray(projectData)) {
+    return false;
+  }
+  if (projectData.layoutConfirmed !== true) return false;
+  if (projectData.floors === undefined) return true;
+  return Array.isArray(projectData.floors) &&
+    projectData.floors.length > 0 &&
+    projectData.floors.every(floor =>
+      floor &&
+      typeof floor === "object" &&
+      floor.structure &&
+      typeof floor.structure === "object" &&
+      floor.structure.layoutConfirmed === true
+    );
+}
+
 export function createPublishedFloorPlanRecord({
   projectId,
   projectName,

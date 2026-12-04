@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createManagedEditorFloor, createManagedStructure } from "./structureTypes.ts";
-import { prepareLayoutConfirmation } from "./layoutConfirmation.ts";
+import {
+    areAllFloorLayoutsConfirmed,
+    prepareLayoutConfirmation
+} from "./layoutConfirmation.ts";
 
 function rawStructure(walls) {
     const structure = createManagedStructure("project", "Plan", "owner");
@@ -26,14 +29,33 @@ function wall(id, startId, start, endId, end) {
     };
 }
 
+test("publishing readiness requires every floor layout to be confirmed", () => {
+    const first = createManagedEditorFloor(createManagedStructure("project", "Plan", "owner"), 0, "floor-a");
+    const second = createManagedEditorFloor(createManagedStructure("project", "Plan", "owner"), 1, "floor-b");
+
+    assert.equal(areAllFloorLayoutsConfirmed([]), false);
+    assert.equal(areAllFloorLayoutsConfirmed([first, second]), false);
+
+    first.structure.layoutConfirmed = true;
+    assert.equal(areAllFloorLayoutsConfirmed([first, second]), false);
+
+    second.structure.layoutConfirmed = true;
+    assert.equal(areAllFloorLayoutsConfirmed([first, second]), true);
+});
+
 test("valid layouts are prepared for confirmation without changing structural IDs", () => {
-    const structure = createManagedStructure("project", "Plan", "owner");
-    structure.corners.push({ id: "corner-a", position: { x: 0, y: 0, z: 0 } });
+    const structure = rawStructure([
+        wall("wall-a", "corner-a", [0, 0], "corner-b", [2, 0]),
+        wall("wall-b", "corner-b", [2, 0], "corner-c", [2, 2]),
+        wall("wall-c", "corner-c", [2, 2], "corner-d", [0, 2]),
+        wall("wall-d", "corner-d", [0, 2], "corner-a", [0, 0])
+    ]);
     const floor = createManagedEditorFloor(structure, 0, "floor-a");
 
     const result = prepareLayoutConfirmation(structure, [floor]);
 
     assert.equal(result.validation.errorCount, 0);
+    assert.equal(result.validation.warningCount, 0);
     assert.equal(result.confirmedStructure.layoutConfirmed, true);
     assert.equal(result.confirmedStructure.projectId, structure.projectId);
     assert.equal(result.confirmedStructure.corners[0].id, "corner-a");
@@ -57,7 +79,7 @@ test("blocking structural errors prevent layout confirmation", () => {
     assert.equal(result.confirmedStructure, null);
 });
 
-test("warnings remain confirmable for explicit administrator review", () => {
+test("warnings block confirmation while remaining reviewable", () => {
     const structure = rawStructure([
         wall("one", "a", [0, 0], "b", [2, 0]),
         wall("two", "b", [2, 0], "c", [2, 2]),
@@ -70,5 +92,6 @@ test("warnings remain confirmable for explicit administrator review", () => {
 
     assert.equal(result.validation.errorCount, 0);
     assert.ok(result.validation.warningCount > 0);
-    assert.equal(result.confirmedStructure.layoutConfirmed, true);
+    assert.equal(result.validation.canConfirm, false);
+    assert.equal(result.confirmedStructure, null);
 });

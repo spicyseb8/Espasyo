@@ -7,6 +7,10 @@ export interface LayoutConfirmationPreparation {
     confirmedStructure: ManagedStructure | null;
 }
 
+export function areAllFloorLayoutsConfirmed(floors: ManagedEditorFloor[]): boolean {
+    return floors.length > 0 && floors.every(floor => floor.structure.layoutConfirmed);
+}
+
 export function prepareLayoutConfirmation(
     structure: ManagedStructure,
     floors: ManagedEditorFloor[]
@@ -14,8 +18,8 @@ export function prepareLayoutConfirmation(
     const validation = validateStructuralLayout(floors);
     return {
         validation,
-        confirmedStructure: validation.hasBlockingErrors
-            ? null
-            : { ...structure, layoutConfirmed: true }
+        confirmedStructure: validation.canConfirm
+            ? { ...structure, layoutConfirmed: true }
+            : null
     };
 }

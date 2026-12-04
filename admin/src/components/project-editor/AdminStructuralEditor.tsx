@@ -39,7 +39,10 @@ import {
     removeLocalManagedProjectDraft
 } from "@/services/assets/localManagedProjectDraft";
 import { createManagedEditorExitFingerprint } from "./managedEditorExitGuard";
-import { prepareLayoutConfirmation } from "./layoutConfirmation";
+import {
+    areAllFloorLayoutsConfirmed,
+    prepareLayoutConfirmation
+} from "./layoutConfirmation";
 import { useAuth } from "@/context/AuthContext";
 import { getDoorAssets, getWindowAssets } from "@/services/assets/FirebaseDoorWindowLibrary";
 import AdminBuildPanel from "./AdminBuildPanel";
@@ -2795,27 +2798,27 @@ export default function AdminStructuralEditor() {
     const reportBlockedLayoutConfirmation = (
         issues: StructuralValidationIssue[]
     ) => {
-        const firstError = issues.find(issue => issue.severity === "error");
-        if (!firstError) return;
-        const issueFloor = floorPlans.find(floor => floor.floorId === firstError.floorId);
+        const blockingIssue = issues.find(issue => issue.severity === "error") ??
+            issues.find(issue => issue.severity === "warning");
+        if (!blockingIssue) return;
+        const issueFloor = floorPlans.find(floor => floor.floorId === blockingIssue.floorId);
         if (
             issueFloor &&
-            !issueFloor.structure.layoutConfirmed &&
             issueFloor.floorId !== activeFloorId
         ) {
             switchFloor(issueFloor.floorId);
         }
-        setFocusedValidationIssueId(firstError.id);
+        setFocusedValidationIssueId(blockingIssue.id);
         setIsLayoutConfirmationOpen(false);
         setStatus(
-            `Layout confirmation is blocked by ${issueFloor?.name ?? "another floor"}: ${firstError.message}`
+            `Layout confirmation is blocked by ${issueFloor?.name ?? "another floor"}: ${blockingIssue.message}`
         );
     };
 
     const confirmLayout = () => {
         if (!structure || structure.layoutConfirmed || isReadOnly) return;
         const preparation = prepareLayoutConfirmation(structure, floorPlans);
-        if (!preparation.confirmedStructure) {
+        if (preparation.validation.hasBlockingErrors) {
             reportBlockedLayoutConfirmation(preparation.validation.issues);
             return;
         }
@@ -2931,6 +2934,10 @@ export default function AdminStructuralEditor() {
             if (exitAfterSave) setExitGuardError(message);
             return;
         }
+        if (published && !areAllFloorLayoutsConfirmed(floorPlans)) {
+            setStatus("Confirm the layout on every floor before publishing.");
+            return;
+        }
         const deadlineToSave = deadline || savedDeadlineRef.current;
         if (
             deadlineToSave &&
@@ -2941,7 +2948,7 @@ export default function AdminStructuralEditor() {
             setStatus("Choose a valid project deadline after today.");
             return;
         }
-        if (published && !isPublished && !deadlineToSave) {
+        if (published && !deadlineToSave) {
             setDeadlineOpen(true);
             setStatus("Choose a valid project deadline after today before publishing.");
             return;
@@ -3066,6 +3073,8 @@ export default function AdminStructuralEditor() {
         structure.ownerId.trim() &&
         projectName.trim()
     );
+    const allFloorLayoutsConfirmed = areAllFloorLayoutsConfirmed(floorPlans);
+    const hasPublishDeadline = Boolean(deadline || savedDeadlineRef.current);
 
     const handleToolChange = (nextTool: AdminStructuralTool) => {
         if (nextTool === "staircase" && !structure?.layoutConfirmed) {
@@ -3259,8 +3268,12 @@ export default function AdminStructuralEditor() {
                         type="button"
                         className="ae-btn primary"
                         onClick={() => void save(true)}
-                        disabled={!canSave || savingAction !== null}
-                        title="Publish"
+                        disabled={!canSave || !allFloorLayoutsConfirmed || !hasPublishDeadline || savingAction !== null}
+                        title={!allFloorLayoutsConfirmed
+                            ? "Confirm the layout on every floor before publishing."
+                            : !hasPublishDeadline
+                                ? "Set a deadline before publishing."
+                                : "Publish"}
                         aria-label="Publish"
                     >
                         <Send size={15} />
@@ -3384,14 +3397,23 @@ export default function AdminStructuralEditor() {
                         aria-labelledby="admin-editor-layout-confirmation-title"
                         aria-describedby="admin-editor-layout-confirmation-description"
                     >
-                        <h2 id="admin-editor-layout-confirmation-title">Review layout warnings</h2>
+                        <h2 id="admin-editor-layout-confirmation-title">
+                            {structuralValidation.warningCount > 0
+                                ? "Resolve layout warnings"
+                                : "Confirm layout"}
+                        </h2>
                         <p id="admin-editor-layout-confirmation-description">
-                            No blocking structural errors were found. Confirming locks 2D wall and room
-                            editing for this floor and opens the existing 3D editor.
+                            {structuralValidation.warningCount > 0
+                                ? "Structural warnings must be resolved before confirming the layout."
+                                : "No structural errors or warnings were found. Confirming locks 2D wall and room editing for this floor and opens the existing 3D editor."}
                         </p>
                         <div className="admin-editor-layout-confirmation-summary">
                             <strong>{structuralValidation.warningCount} warning{structuralValidation.warningCount === 1 ? "" : "s"}</strong>
-                            <span>Warnings do not block confirmation.</span>
+                            <span>
+                                {structuralValidation.warningCount > 0
+                                    ? "Resolve all warnings to enable confirmation."
+                                    : "There are no warnings to review."}
+                            </span>
                         </div>
                         {structuralValidation.warningCount > 0 ? (
                             <ul className="admin-editor-layout-confirmation-warnings">
@@ -3423,7 +3445,10 @@ export default function AdminStructuralEditor() {
                                 type="button"
                                 className="admin-editor-dialog-create"
                                 onClick={completeLayoutConfirmation}
-                                disabled={isReadOnly}
+                                disabled={isReadOnly || !structuralValidation.canConfirm}
+                                title={structuralValidation.canConfirm
+                                    ? "Confirm and open 3D editor"
+                                    : "Resolve all structural warnings before confirming layout."}
                             >
                                 Confirm and open 3D editor
                             </button>
@@ -3739,6 +3764,7 @@ export default function AdminStructuralEditor() {
                     staircaseShape={staircaseDimensions.shape}
                     staircaseTurnDirection={staircaseDimensions.turnDirection}
                     staircasePlacementMessage={staircasePanelMessage}
+                    canConfirmLayout={structuralValidation.errorCount === 0 && savingAction === null}
                     onStaircaseStepCountChange={updateStaircaseStepCount}
                     onStaircaseRailingsChange={updateStaircaseRailings}
                     onStaircaseShapeChange={updateStaircaseShape}

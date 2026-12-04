@@ -26,6 +26,7 @@ import {
 import {
   commitPublishedFloorPlan,
   createPublishedFloorPlanRecord,
+  hasConfirmedFloorPlanLayout,
   hasProjectIdCollision,
   isDraftPublishSnapshotCurrent,
   isProjectStructureSnapshotCurrent,
@@ -1018,6 +1019,9 @@ async function publishDraft(req, res) {
       initial.draftJsonPath ? await loadJson(initial.draftJsonPath) : null
     );
     if (!sourceData) throw httpError(400, "Save the draft before publishing it.");
+    if (!hasConfirmedFloorPlanLayout(sourceData)) {
+      throw httpError(400, "Confirm the layout on every floor before publishing.");
+    }
     const year = currentYearInManila();
     const revision = Math.max(1, Number(initial.structuralRevision) || 1);
     validateStructure(sourceData, draftId, ownerId, projectName);
@@ -1208,6 +1212,12 @@ async function saveProjectStructure(req, res) {
       throw httpError(400, "Choose a valid project deadline after today before publishing.");
     }
     const projectData = req.body?.projectData;
+    if (published && !normalizedString(deadline)) {
+      throw httpError(400, "A project deadline is required before publishing.");
+    }
+    if (published && !hasConfirmedFloorPlanLayout(projectData)) {
+      throw httpError(400, "Confirm the layout on every floor before publishing.");
+    }
     const managedData = {
       ...projectData,
       projectId,
