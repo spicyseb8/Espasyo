@@ -47,6 +47,7 @@ export default function PreviewRoom({
   const roomDepth = PREVIEW_ROOM_DIMENSIONS.depth;
   const floorThickness = PREVIEW_ROOM_DIMENSIONS.floorThickness;
   const wallThickness = PREVIEW_ROOM_DIMENSIONS.wallThickness;
+  const leftWallLength = roomDepth - wallThickness;
 
   const floorTopY =
     floorThickness;
@@ -54,6 +55,36 @@ export default function PreviewRoom({
   const floorPatternLayout = useMemo(() => {
     if (
       asset?.asset_type !== "floor" ||
+      asset.floorMaterialMode !== "single-tile" ||
+      !isFloorPattern(asset.floorPattern) ||
+      typeof asset.length !== "number" ||
+      !Number.isFinite(asset.length) ||
+      asset.length <= DEFAULT_FLOOR_GROUT_WIDTH_M ||
+      typeof asset.width !== "number" ||
+      !Number.isFinite(asset.width) ||
+      asset.width <= DEFAULT_FLOOR_GROUT_WIDTH_M ||
+      (asset.floorPattern === "herringbone" &&
+        !isHerringboneTileRatio(asset.length, asset.width))
+    ) {
+      return null;
+    }
+
+    return createFloorPatternLayout(
+      asset.floorPattern,
+      asset.length,
+      asset.width
+    );
+  }, [
+    asset?.asset_type,
+    asset?.floorMaterialMode,
+    asset?.floorPattern,
+    asset?.length,
+    asset?.width,
+  ]);
+
+  const wallPatternLayout = useMemo(() => {
+    if (
+      asset?.asset_type !== "wall" ||
       asset.floorMaterialMode !== "single-tile" ||
       !isFloorPattern(asset.floorPattern) ||
       typeof asset.length !== "number" ||
@@ -147,10 +178,6 @@ export default function PreviewRoom({
     -roomWidth / 2 +
     wallThickness;
 
-  const leftWallLength =
-    roomDepth / 2 -
-    backWallInnerZ;
-
   const leftWallCenterZ =
     backWallInnerZ +
     leftWallLength / 2;
@@ -233,6 +260,9 @@ export default function PreviewRoom({
 
         <WallMaterial
           asset={asset}
+          patternLayout={wallPatternLayout}
+          surfaceWidth={roomWidth}
+          surfaceHeight={wallHeight}
         />
 
         <VisibleEdges />
@@ -259,6 +289,9 @@ export default function PreviewRoom({
 
         <WallMaterial
           asset={asset}
+          patternLayout={wallPatternLayout}
+          surfaceWidth={leftWallLength}
+          surfaceHeight={wallHeight}
         />
 
         <VisibleEdges />

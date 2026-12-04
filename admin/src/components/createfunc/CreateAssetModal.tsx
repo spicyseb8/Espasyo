@@ -12,7 +12,6 @@ import {
   ImageIcon,
   Loader2,
   PaintRoller,
-  Palette,
   Plus,
   Upload,
   X,
@@ -55,9 +54,6 @@ import type {
   FloorPattern,
 } from "../../../../shared/flooring/patterns";
 import {
-  FURNITURE_CATEGORY_OPTIONS,
-  FURNITURE_LEGACY_CATEGORIES,
-  FURNITURE_SPECIAL_CATEGORIES,
   isOptionalFurniturePrice,
 } from "@/services/assets/furnitureCategories";
 import {
@@ -85,34 +81,6 @@ interface CreateAssetModalProps {
 /* Constants                                                           */
 /* ------------------------------------------------------------------ */
 
-const CATEGORY_OPTIONS: Record<
-  AssetType,
-  readonly (readonly [string, string])[]
-> = {
-  furniture: [
-    ...FURNITURE_CATEGORY_OPTIONS,
-    ...FURNITURE_LEGACY_CATEGORIES,
-    ...FURNITURE_SPECIAL_CATEGORIES,
-  ],
-  floor: [
-    ["wood", "Wood"],
-    ["tile", "Tiles"],
-    ["brick", "Bricks"],
-    ["paint", "Paint"],
-    ["other", "Other"],
-  ],
-  // Walls can use a solid color OR an image, for every category.
-  wall: [
-    ["paint", "Paint"],
-    ["wallfinish", "Wall finish"],
-    ["tile", "Tile"],
-    ["stone", "Stone"],
-    ["brick", "Brick"],
-    ["wood", "Wood"],
-    ["other", "Other"],
-  ],
-};
-
 const ASSET_TYPE_CARDS: {
   value: AssetType;
   label: string;
@@ -134,7 +102,7 @@ const ASSET_TYPE_CARDS: {
   {
     value: "wall",
     label: "Walls",
-    description: "Paint or physical tile textures",
+    description: "Paint colors",
     icon: PaintRoller,
   },
 ];
@@ -145,8 +113,6 @@ const INITIAL_FILES = {
 };
 
 const DEFAULT_COLOR = "#dedbd3";
-
-type WallMode = "paint" | "texture";
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -298,6 +264,7 @@ function AssetTypeCard({
 function FileField({
   label,
   accept,
+  invalidMessage,
   file,
   onChange,
   required = false,
@@ -308,6 +275,7 @@ function FileField({
 }: {
   label: string;
   accept: string;
+  invalidMessage: string;
   file: File | null;
   onChange: (file?: File) => void;
   required?: boolean;
@@ -317,6 +285,23 @@ function FileField({
   disabled?: boolean;
 }) {
   const [dragging, setDragging] = useState(false);
+  const [fileError, setFileError] = useState("");
+
+  const handleFile = (picked?: File) => {
+    if (!picked) {
+      setFileError("");
+      onChange(undefined);
+      return;
+    }
+
+    if (!matchesAccept(picked, accept)) {
+      setFileError(invalidMessage);
+      return;
+    }
+
+    setFileError("");
+    onChange(picked);
+  };
 
   const handleDrop = (event: React.DragEvent<HTMLLabelElement>) => {
     event.preventDefault();
@@ -324,7 +309,7 @@ function FileField({
     if (disabled) return;
 
     const dropped = event.dataTransfer.files?.[0];
-    if (dropped && matchesAccept(dropped, accept)) onChange(dropped);
+    if (dropped) handleFile(dropped);
   };
 
   return (
@@ -401,10 +386,15 @@ function FileField({
             onChange={(event) => {
               const picked = event.target.files?.[0];
               event.target.value = "";
-              if (picked) onChange(picked);
+              if (picked) handleFile(picked);
             }}
           />
         </label>
+      )}
+      {fileError && (
+        <p role="alert" className="text-xs text-destructive">
+          {fileError}
+        </p>
       )}
     </div>
   );
@@ -442,8 +432,7 @@ export default function CreateAssetModal({
     "floor" | "wall" | "furniture"
   >("floor");
 
-  // Walls: paint color or physical image texture.
-  const [wallMode, setWallMode] = useState<WallMode>("paint");
+  // Walls use a solid paint color.
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [hexInput, setHexInput] = useState(DEFAULT_COLOR);
 
@@ -485,18 +474,12 @@ export default function CreateAssetModal({
     if (!assetType) return [];
 
     const savedCategories = categoriesByType[assetType] ?? [];
-    return uniqueAssetCategoryNames(savedCategories).map((value) => [
-      value,
-      CATEGORY_OPTIONS[assetType].find(
-        ([knownValue]) =>
-          normalizeAssetCategoryKey(knownValue) ===
-          normalizeAssetCategoryKey(value)
-      )?.[1] ?? value,
-    ] as const);
+    return uniqueAssetCategoryNames(savedCategories).map(
+      (value) => [value, value] as const
+    );
   }, [assetType, categoriesByType]);
   const hasPhysicalTexture =
-    assetType === "floor" ||
-    (assetType === "wall" && wallMode === "texture");
+    assetType === "floor";
   const priceIsOptional =
     assetType === "furniture" && isOptionalFurniturePrice(category);
 
@@ -536,7 +519,7 @@ export default function CreateAssetModal({
     diffuse_path: diffusePreviewURL,
     base_color_url: diffusePreviewURL,
     color:
-      assetType === "wall" && wallMode === "paint"
+      assetType === "wall"
         ? color
         : null,
     roughness: 0.8,
@@ -588,7 +571,6 @@ export default function CreateAssetModal({
     setPrice("");
     setStatus("available");
     setPlacementSurface("floor");
-    setWallMode("paint");
     setColor(DEFAULT_COLOR);
     setHexInput(DEFAULT_COLOR);
     setMetalness("0");
@@ -628,7 +610,6 @@ export default function CreateAssetModal({
     setCategoryIconKey(undefined);
     setCategoryIconPickerOpen(false);
     setFiles(INITIAL_FILES);
-    setWallMode("paint");
     setShareWithWalls(false);
 
     // Clear the old dimensions when switching asset types.
@@ -777,19 +758,6 @@ export default function CreateAssetModal({
     setError("");
   };
 
-  const handleWallModeChange = (mode: WallMode) => {
-    if (mode === wallMode) return;
-
-    setWallMode(mode);
-
-    // Switching to paint drops any uploaded image.
-    if (mode === "paint" && files.diffuseFile) {
-      setFile("diffuseFile", undefined);
-    }
-
-    setError("");
-  };
-
   const handlePickColor = (value: string) => {
     setColor(value);
     setHexInput(value);
@@ -855,19 +823,11 @@ export default function CreateAssetModal({
       return setError("Upload a diffuse texture for floors.");
     }
 
-    if (assetType === "wall") {
-      if (wallMode === "texture" && !files.diffuseFile) {
-        return setError(
-          "Upload a texture for this wall material, or switch to Paint."
-        );
-      }
-
-      if (wallMode === "paint" && !normalizeHex(hexInput)) {
-        return setError("Enter a valid color, for example #DEDBD3.");
-      }
+    if (assetType === "wall" && !normalizeHex(hexInput)) {
+      return setError("Enter a valid color, for example #DEDBD3.");
     }
 
-    // Both dimensions are mandatory for physical floor and wall textures.
+    // Both dimensions are mandatory for floor tiles.
     if (hasPhysicalTexture) {
       const numericLength = Number(floorLength);
       const numericWidth = Number(floorWidth);
@@ -909,7 +869,7 @@ export default function CreateAssetModal({
     setSaving(true);
 
     try {
-      const useWallColor = assetType === "wall" && wallMode === "paint";
+      const useWallColor = assetType === "wall";
 
       const created = await createAsset({
         asset_type: assetType,
@@ -922,8 +882,10 @@ export default function CreateAssetModal({
             }),
         asset_status: status,
 
-        modelFile: files.modelFile ?? undefined,
-        diffuseFile: useWallColor ? undefined : files.diffuseFile ?? undefined,
+        modelFile:
+          assetType === "furniture" ? files.modelFile ?? undefined : undefined,
+        diffuseFile:
+          assetType === "floor" ? files.diffuseFile ?? undefined : undefined,
 
         color: useWallColor ? color : undefined,
 
@@ -934,7 +896,7 @@ export default function CreateAssetModal({
         placement_surface:
           assetType === "furniture" ? placementSurface : undefined,
 
-        // Include dimensions for floors and image-based wall textures.
+        // Include dimensions for floor tiles.
         length:
           hasPhysicalTexture
             ? floorDimensionToMeters(Number(floorLength), floorDimensionUnit)
@@ -945,8 +907,7 @@ export default function CreateAssetModal({
             ? floorDimensionToMeters(Number(floorWidth), floorDimensionUnit)
             : undefined,
 
-        floorPattern:
-          hasPhysicalTexture ? floorPattern : undefined,
+        floorPattern: hasPhysicalTexture ? floorPattern : undefined,
       });
 
       onCreated(created);
@@ -980,11 +941,7 @@ export default function CreateAssetModal({
 
     if (assetType === "floor") {
       return diffusePreviewURL ? (
-        <img
-          src={diffusePreviewURL}
-          alt={name.trim() || "Uploaded floor tile"}
-          className="h-full w-full object-contain"
-        />
+        <PreviewScene asset={previewAsset} />
       ) : (
         <PreviewEmpty icon={ImageIcon} text="Upload a tile image to preview it." />
       );
@@ -1292,7 +1249,8 @@ export default function CreateAssetModal({
                     >
                       <FileField
                         label="Model file"
-                        accept=".glb,model/gltf-binary"
+                        accept=".glb"
+                        invalidMessage="Choose a GLB (.glb) model file."
                         file={files.modelFile}
                         onChange={(file) => setFile("modelFile", file)}
                         hint="GLB files only"
@@ -1331,7 +1289,8 @@ export default function CreateAssetModal({
                     >
                       <FileField
                         label="Diffuse texture"
-                        accept="image/*"
+                        accept=".png,.jpg,.jpeg,.webp"
+                        invalidMessage="Choose a PNG, JPG, or WebP image."
                         file={files.diffuseFile}
                         onChange={(file) => setFile("diffuseFile", file)}
                         hint="PNG, JPG or WebP"
@@ -1345,100 +1304,52 @@ export default function CreateAssetModal({
                   {/* Walls */}
                   {assetType === "wall" && (
                     <Section
-                      title="Wall material"
-                      description="Choose Paint for a solid color or Texture for a physical tile or panel."
+                      title="Wall paint"
+                      description="Choose a solid color for the wall."
                     >
-                      <div
-                        role="radiogroup"
-                        aria-label="Wall material type"
-                        className="grid grid-cols-2 gap-1 rounded-lg border border-border/60 bg-muted/40 p-1"
-                      >
-                        {(
-                          [
-                            ["paint", "Paint", Palette],
-                            ["texture", "Texture", ImageIcon],
-                          ] as const
-                        ).map(([value, label, Icon]) => {
-                          const active = wallMode === value;
-                          return (
-                            <button
-                              key={value}
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
+                      <div className="space-y-4">
+                        <div className="flex items-end gap-3">
+                          <Field label="Pick a color">
+                            <input
+                              type="color"
+                              value={color}
+                              onChange={(event) =>
+                                handlePickColor(event.target.value)
+                              }
+                              aria-label="Wall color picker"
                               disabled={saving}
-                              onClick={() => handleWallModeChange(value)}
-                              className={[
-                                "flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                active
-                                  ? "bg-background text-foreground shadow-sm"
-                                  : "text-muted-foreground hover:text-foreground",
-                              ].join(" ")}
-                            >
-                              <Icon size={16} />
-                              {label}
-                            </button>
-                          );
-                        })}
-                      </div>
+                              className="h-10 w-16 cursor-pointer rounded-md border border-border bg-background p-1"
+                            />
+                          </Field>
 
-                      {wallMode === "paint" ? (
-                        <div className="space-y-4">
-                          <div className="flex items-end gap-3">
-                            <Field label="Pick a color">
-                              <input
-                                type="color"
-                                value={color}
+                          <div className="min-w-0 flex-1">
+                            <Field label="Hex code" htmlFor="wall-hex">
+                              <Input
+                                id="wall-hex"
+                                className="w-full font-mono uppercase"
+                                value={hexInput}
                                 onChange={(event) =>
-                                  handlePickColor(event.target.value)
+                                  handleHexChange(event.target.value)
                                 }
-                                aria-label="Wall color picker"
+                                onBlur={() => {
+                                  if (hexInvalid) setHexInput(color);
+                                  else setHexInput(color);
+                                }}
+                                placeholder="#DEDBD3"
+                                maxLength={7}
+                                aria-invalid={hexInvalid}
                                 disabled={saving}
-                                className="h-10 w-16 cursor-pointer rounded-md border border-border bg-background p-1"
                               />
                             </Field>
-
-                            <div className="min-w-0 flex-1">
-                              <Field label="Hex code" htmlFor="wall-hex">
-                                <Input
-                                  id="wall-hex"
-                                  className="w-full font-mono uppercase"
-                                  value={hexInput}
-                                  onChange={(event) =>
-                                    handleHexChange(event.target.value)
-                                  }
-                                  onBlur={() => {
-                                    if (hexInvalid) setHexInput(color);
-                                    else setHexInput(color);
-                                  }}
-                                  placeholder="#DEDBD3"
-                                  maxLength={7}
-                                  aria-invalid={hexInvalid}
-                                  disabled={saving}
-                                />
-                              </Field>
-                            </div>
                           </div>
-
-                          {hexInvalid && (
-                            <p className="-mt-2 text-xs text-destructive">
-                              Use a hex code like #DEDBD3.
-                            </p>
-                          )}
-
                         </div>
-                      ) : (
-                        <FileField
-                          label="Wall texture image"
-                          accept="image/*"
-                          file={files.diffuseFile}
-                          onChange={(file) => setFile("diffuseFile", file)}
-                          hint="One tile or panel image; dimensions control its repetition."
-                          icon={ImageIcon}
-                          disabled={saving}
-                          required
-                        />
-                      )}
+
+                        {hexInvalid && (
+                          <p className="-mt-2 text-xs text-destructive">
+                            Use a hex code like #DEDBD3.
+                          </p>
+                        )}
+                      </div>
                     </Section>
                   )}
 
@@ -1625,7 +1536,7 @@ export default function CreateAssetModal({
                               maximumFractionDigits: 2,
                             })}${assetType === "floor" ? " / tile" : ""}`
                           : null,
-                        assetType === "wall" && wallMode === "paint"
+                        assetType === "wall"
                           ? color.toUpperCase()
                           : null,
                       ]

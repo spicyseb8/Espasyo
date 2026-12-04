@@ -8,13 +8,9 @@ import NavBar from "./NavBar";
 
 import type { Asset } from "../assets/Asset";
 import type { Material } from "../engine/materials/MaterialTypes";
-import {
-  FURNITURE_CATEGORY_SECTIONS,
-} from "../engine/furniture/FurnitureCategory";
 import { type AssetFavoriteType } from "../context/AssetFavoritesContext";
 import { useAssetFavorites } from "../context/useAssetFavorites";
 import {
-  normalizeAssetCategoryKey,
   normalizeAssetCategoryName,
   uniqueAssetCategoryNames,
 } from "../../../shared/assetCategories";
@@ -27,7 +23,6 @@ import {
 // Types
 // ---------------------------------------------------------------------------
 type Division = "furniture" | "floors" | "walls";
-type FloorCategory = "Wood" | "Tiles" | "Bricks";
 
 interface LibraryItem {
   id: string;
@@ -64,20 +59,6 @@ const DIVISIONS: { key: Division; label: string }[] = [
   { key: "walls", label: "Walls" },
 ];
 
-const CATEGORY_OPTIONS: Record<
-  Division,
-  { value: string; label: string }[]
-> = {
-  furniture: [{ value: "all", label: "All" }],
-  floors: [
-    { value: "all", label: "All" },
-    { value: "Wood", label: "Wood" },
-    { value: "Tiles", label: "Tiles" },
-    { value: "Bricks", label: "Bricks" },
-  ],
-  walls: [{ value: "all", label: "All" }],
-};
-
 const EMPTY_CATEGORY_ICON_KEYS: ReadonlyMap<string, string> = new Map();
 
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [
@@ -94,28 +75,6 @@ function peso(price: number): string {
   return `₱${Number.isFinite(price) ? price.toLocaleString() : "0"}`;
 }
 
-function normalizeFloorCategory(raw?: string): FloorCategory | undefined {
-  if (typeof raw !== "string") return undefined;
-
-  const value = normalizeAssetCategoryKey(raw);
-
-  switch (value) {
-    case "wood":
-    case "hardwood":
-      return "Wood";
-    case "tile":
-    case "tiles":
-    case "ceramic":
-    case "porcelain":
-      return "Tiles";
-    case "brick":
-    case "bricks":
-      return "Bricks";
-    default:
-      return undefined;
-  }
-}
-
 function mapFurnitureAsset(asset: Asset): LibraryItem {
   const price = asset.price;
   return {
@@ -125,10 +84,7 @@ function mapFurnitureAsset(asset: Asset): LibraryItem {
     price: price == null ? "Price unavailable" : peso(price),
     priceValue: price != null && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY,
     category: asset.furnitureCategory,
-    label:
-      FURNITURE_CATEGORY_SECTIONS.find(
-        ({ category }) => category === asset.furnitureCategory,
-      )?.title ?? "Furniture",
+    label: asset.furnitureCategory ?? "Furniture",
     image: asset.thumbnail ?? "",
   };
 }
@@ -141,9 +97,7 @@ function mapFloorMaterial(material: Material): LibraryItem | null {
     material.pricePerPiece ??
     material.pricePerSquareMeter ??
     0;
-  const category =
-    normalizeFloorCategory(material.sourceCategory) ??
-    normalizeAssetCategoryName(material.sourceCategory);
+  const category = normalizeAssetCategoryName(material.sourceCategory);
 
   return {
     id: material.id,
@@ -161,13 +115,15 @@ function mapFloorMaterial(material: Material): LibraryItem | null {
 
 function mapWallMaterial(material: Material): LibraryItem {
   const price = material.pricePerSquareMeter ?? 0;
+  const category = normalizeAssetCategoryName(material.sourceCategory);
   return {
     id: material.id,
     type: "walls",
     name: material.name,
     price: peso(price),
     priceValue: Number.isFinite(price) ? price : 0,
-    label: "Paint",
+    category,
+    label: category ?? "Wall material",
     color: (material.color && material.color.trim()) || "#cccccc",
   };
 }
@@ -568,28 +524,20 @@ export default function LibraryPage() {
         : wallItems;
 
   const categoryOptions = useMemo(() => {
-    const options = CATEGORY_OPTIONS[division];
+    let dynamicCategories: { value: string; label: string }[];
     if (division === "furniture") {
-      return [
-        ...options,
-        ...buildFurnitureSidebarCategories(
+      dynamicCategories = buildFurnitureSidebarCategories(
           furnitureItems.map((item) => item.category),
-          FURNITURE_CATEGORY_SECTIONS,
+          [],
           EMPTY_CATEGORY_ICON_KEYS,
-        ).map(({ category: value, title: label }) => ({ value, label })),
-      ];
+        ).map(({ category: value, title: label }) => ({ value, label }));
+    } else {
+      dynamicCategories = uniqueAssetCategoryNames(
+        source.map((item) => item.category)
+      ).map((value) => ({ value, label: value }));
     }
 
-    const knownCategories = new Set(
-      options.map(({ value }) => normalizeAssetCategoryKey(value))
-    );
-    const assetCategories = uniqueAssetCategoryNames(
-      source.map((item) => item.category)
-    )
-      .filter((value) => !knownCategories.has(normalizeAssetCategoryKey(value)))
-      .map((value) => ({ value, label: value }));
-
-    return [...options, ...assetCategories];
+    return [{ value: "all", label: "All" }, ...dynamicCategories];
   }, [division, furnitureItems, source]);
 
   const filtered = useMemo(() => {

@@ -16,6 +16,8 @@ import {
   Shield,
   Loader2,
   RefreshCw,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { isAdminRole } from "@/lib/adminRole";
@@ -33,6 +35,7 @@ import {
 import { createAccount } from "./createAccount";
 import { createClientAccount } from "@/firebase/clientAccounts";
 import PsgcAddressSelector from "./PsgcAddressSelector";
+import { showSuccessNotification } from "./SuccessNotification";
 
 export type CreateAccountType =
   | "user"
@@ -79,6 +82,7 @@ export default function CreateAccountModal({
   const [cleanupWarning, setCleanupWarning] = useState("");
   const [touched, setTouched] = useState<Partial<Record<keyof FormData, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const submitLock = useRef(false);
 
   useEffect(() => {
@@ -91,6 +95,7 @@ export default function CreateAccountModal({
       setCleanupWarning("");
       setTouched({});
       setSubmitted(false);
+      setShowPassword(false);
     }
 
     if (open) {
@@ -100,6 +105,7 @@ export default function CreateAccountModal({
       setCleanupWarning("");
       setTouched({});
       setSubmitted(false);
+      setShowPassword(false);
 
       setForm((previous) => ({
         ...previous,
@@ -202,6 +208,8 @@ export default function CreateAccountModal({
     setLoading(true);
 
     try {
+      let successMessage = "Account was created successfully.";
+
       if (accountType === "user") {
         const result = await createClientAccount({
           name: normalizeFullName(form.name),
@@ -212,9 +220,8 @@ export default function CreateAccountModal({
         }, role);
         setCleanupWarning(result.cleanupWarning ?? "");
         setPasswordToShare(form.password);
-        setSuccess(
-          `Client created. A verification email was sent to ${form.email.trim()}. The client must verify before signing in.`,
-        );
+        successMessage = `Client account created. A verification email was sent to ${form.email.trim()}.`;
+        setSuccess(successMessage);
       } else {
         const result = await createAccount({
           accountType: "employee",
@@ -227,20 +234,23 @@ export default function CreateAccountModal({
         });
 
         const createdId = result.account?.id || "";
+        successMessage = createdId
+          ? `Account ${createdId} was created successfully.`
+          : "Account was created successfully.";
         setSuccess(
-          result.activityRecorded === false
-            ? result.message
-            : createdId
-            ? `Account ${createdId} was created successfully.`
-            : "Account was created successfully."
+          result.activityRecorded === false ? result.message : successMessage
         );
       }
 
       setForm(initialForm);
       setTouched({});
       setSubmitted(false);
+      setShowPassword(false);
       onCreated?.();
       onOpenChange(false);
+
+      // Let the modal's close animation finish, then show the toast
+      window.setTimeout(() => showSuccessNotification(successMessage), 250);
     } catch (err) {
       console.error(
         "Create account error:",
@@ -415,7 +425,7 @@ export default function CreateAccountModal({
 
                         <Input
                           id="account-password"
-                          type="password"
+                          type={showPassword ? "text" : "password"}
                           value={form.password}
                           onChange={(event) =>
                             updateField(
@@ -425,16 +435,29 @@ export default function CreateAccountModal({
                           }
                           onBlur={() => setTouched((previous) => ({ ...previous, password: true }))}
                           placeholder="Choose a secure password"
-                          className={`pl-9 ${!passwordError && (touched.password || submitted) && form.password
+                          className={`pl-9 pr-10 ${!passwordError && (touched.password || submitted) && form.password
                             ? "border-emerald-600 focus-visible:border-emerald-600 focus-visible:ring-emerald-600/30"
                             : ""}`}
                           disabled={loading}
                           required
+                          autoComplete="new-password"
                           aria-invalid={Boolean(passwordError)}
                           aria-describedby={touched.password || submitted
                             ? "account-password-requirements account-password-error"
                             : undefined}
                         />
+
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((previous) => !previous)}
+                          disabled={loading}
+                          aria-label={showPassword ? "Hide password" : "Show password"}
+                          aria-pressed={showPassword}
+                          title={showPassword ? "Hide password" : "Show password"}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
                       </div>
                       {accountType === "user" && (
                         <Button
@@ -467,6 +490,7 @@ export default function CreateAccountModal({
                             }
                             const generated = characters.join("");
                             updateField("password", generated);
+                            setShowPassword(true);
                           }}
                         >
                           <RefreshCw size={16} />
