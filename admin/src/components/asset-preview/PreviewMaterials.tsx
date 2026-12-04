@@ -15,6 +15,7 @@ import type {
 import {
   DEFAULT_FLOOR_GROUT_WIDTH_M,
   createFloorPatternLayout,
+  getFloorPatternCellSize,
   isHerringboneTileRatio,
   isFloorPattern,
 } from "../../../../shared/flooring/patterns";
@@ -81,11 +82,13 @@ const DEFAULT_METALNESS =
 function AssetMaterial({
   asset,
   defaultColor,
-  floorPatternLayout,
+  patternLayout,
+  patternRepeat,
 }: {
   asset: Asset;
   defaultColor: string;
-  floorPatternLayout?: FloorPatternLayout;
+  patternLayout?: FloorPatternLayout;
+  patternRepeat?: readonly [number, number];
 }) {
   const [
     textures,
@@ -95,7 +98,7 @@ function AssetMaterial({
       diffuse: null,
     });
 
-  const [floorPatternTexture, setFloorPatternTexture] =
+  const [patternTexture, setPatternTexture] =
     useState<CanvasTexture | null>(null);
 
   useEffect(() => {
@@ -111,7 +114,7 @@ function AssetMaterial({
       setTextures({
         diffuse: null,
       });
-      setFloorPatternTexture(null);
+      setPatternTexture(null);
 
       /**
        * If there is no diffuse texture,
@@ -152,7 +155,7 @@ function AssetMaterial({
 
         setTextures(loadedTextures);
 
-        if (floorPatternLayout && loadedTextures.diffuse) {
+        if (patternLayout && loadedTextures.diffuse) {
           const source = getFloorCanvasImageSource(
             loadedTextures.diffuse.image
           );
@@ -160,14 +163,20 @@ function AssetMaterial({
             source.image,
             source.width,
             source.height,
-            floorPatternLayout
+            patternLayout
           );
           generatedPatternTexture = new CanvasTexture(canvas);
           generatedPatternTexture.colorSpace = SRGBColorSpace;
           generatedPatternTexture.wrapS = RepeatWrapping;
           generatedPatternTexture.wrapT = RepeatWrapping;
+          if (patternRepeat) {
+            generatedPatternTexture.repeat.set(
+              patternRepeat[0],
+              patternRepeat[1]
+            );
+          }
           generatedPatternTexture.needsUpdate = true;
-          setFloorPatternTexture(generatedPatternTexture);
+          setPatternTexture(generatedPatternTexture);
         }
 
         console.log(
@@ -197,7 +206,8 @@ function AssetMaterial({
     };
   }, [
     asset,
-    floorPatternLayout,
+    patternLayout,
+    patternRepeat,
   ]);
 
   /**
@@ -230,7 +240,7 @@ function AssetMaterial({
    * use the Firestore/default color.
    */
   const previewTexture =
-    floorPatternTexture ?? textures.diffuse;
+    patternTexture ?? textures.diffuse;
 
   const materialColor =
     previewTexture
@@ -294,9 +304,25 @@ function AssetMaterial({
  */
 export function WallMaterial({
   asset,
+  patternLayout,
+  surfaceWidth,
+  surfaceHeight,
 }: {
   asset: Asset | null;
+  patternLayout?: FloorPatternLayout | null;
+  surfaceWidth: number;
+  surfaceHeight: number;
 }) {
+  const patternRepeat = useMemo(() => {
+    if (!patternLayout) return undefined;
+
+    const cellSize = getFloorPatternCellSize(patternLayout);
+    return [
+      surfaceWidth / cellSize.widthM,
+      surfaceHeight / cellSize.heightM,
+    ] as const;
+  }, [patternLayout, surfaceHeight, surfaceWidth]);
+
   /**
    * No wall asset selected.
    */
@@ -328,6 +354,8 @@ export function WallMaterial({
       defaultColor={
         DEFAULT_COLOR
       }
+      patternLayout={patternLayout ?? undefined}
+      patternRepeat={patternRepeat}
     />
   );
 }
@@ -401,7 +429,7 @@ export function FloorMaterial({
       defaultColor={
         DEFAULT_FLOOR_COLOR
       }
-      floorPatternLayout={floorPatternLayout}
+      patternLayout={floorPatternLayout}
     />
   );
 }

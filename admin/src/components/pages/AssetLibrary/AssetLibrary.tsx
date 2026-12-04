@@ -53,11 +53,10 @@ import { getFloorAssets } from "@/services/assets/floors";
 import { updateAsset } from "@/services/assets/update";
 import { refreshWallMaterials } from "@/services/assets/wallsload";
 import {
-  FURNITURE_CATEGORY_OPTIONS,
-  FURNITURE_LEGACY_CATEGORIES,
-  FURNITURE_SPECIAL_CATEGORIES,
   isOptionalFurniturePrice,
 } from "@/services/assets/furnitureCategories";
+import { getAssetCategories } from "@/services/assets/assetCategories";
+import { uniqueAssetCategoryNames } from "../../../../../shared/assetCategories";
 import {
   metersToCentimeters,
   resolveMeterDimension,
@@ -152,13 +151,6 @@ const getPriceDisplay = (asset: Asset) => {
     value: asset.price != null ? formatPeso(asset.price) : "Price unavailable",
   };
 };
-
-const getCategoryLabel = (value: string) =>
-  [
-    ...FURNITURE_CATEGORY_OPTIONS,
-    ...FURNITURE_SPECIAL_CATEGORIES,
-    ...FURNITURE_LEGACY_CATEGORIES,
-  ].find(([option]) => option === value)?.[1] ?? value;
 
 const isSharedWithWalls = (asset: Asset) =>
   asset.sharedOnWalls === true || asset.shareWithWalls === true;
@@ -288,6 +280,8 @@ export default function AssetLibrary({
 
   const [editName, setEditName] = useState("");
   const [editCategory, setEditCategory] = useState("");
+  const [editCategoryOptions, setEditCategoryOptions] = useState<string[]>([]);
+  const [editCategoriesLoading, setEditCategoriesLoading] = useState(false);
   const [editPrice, setEditPrice] = useState("");
 
   // Flooring dimensions are entered in centimeters.
@@ -498,6 +492,44 @@ export default function AssetLibrary({
       setCurrentPage(totalPages);
     }
   }, [currentPage, totalPages]);
+
+  useEffect(() => {
+    if (
+      detailPage !== 2 ||
+      selectedAsset?.asset_type !== "furniture"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    setEditCategoriesLoading(true);
+
+    getAssetCategories("furniture")
+      .then((loadedCategories) => {
+        if (cancelled) return;
+        setEditCategoryOptions(
+          uniqueAssetCategoryNames([
+            ...loadedCategories,
+            selectedAsset.category,
+          ])
+        );
+      })
+      .catch((categoryError) => {
+        console.error("Failed to load asset categories:", categoryError);
+        if (!cancelled) {
+          setEditCategoryOptions(
+            uniqueAssetCategoryNames([selectedAsset.category])
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setEditCategoriesLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [detailPage, selectedAsset]);
 
   const handleSearch = (value: string) => {
     setSearch(value);
@@ -978,7 +1010,7 @@ export default function AssetLibrary({
               <SelectValue placeholder="Category">
                 {categoryFilter === "all"
                   ? "All categories"
-                  : getCategoryLabel(categoryFilter)}
+                  : categoryFilter}
               </SelectValue>
             </SelectTrigger>
 
@@ -992,7 +1024,7 @@ export default function AssetLibrary({
                   key={category}
                   value={category}
                 >
-                  {getCategoryLabel(category)}
+                  {category}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1068,7 +1100,7 @@ export default function AssetLibrary({
                     getPriceDisplay(selectedAsset).label,
                     getPriceDisplay(selectedAsset).value,
                   ],
-                  ["Category", getCategoryLabel(selectedAsset.category)],
+                  ["Category", selectedAsset.category],
                   ...(hasPhysicalTexture
                     ? [
                         [
@@ -1184,7 +1216,7 @@ export default function AssetLibrary({
                         />
                       }
                       title={asset.name}
-                      categories={[getCategoryLabel(asset.category)]}
+                      categories={[asset.category]}
                       className="max-w-none"
                     />
                   </button>
@@ -1327,28 +1359,19 @@ export default function AssetLibrary({
                             onValueChange={(value) => {
                               if (value !== null) setEditCategory(value);
                             }}
-                            disabled={!canManageAssets || saving}
+                            disabled={
+                              !canManageAssets ||
+                              saving ||
+                              editCategoriesLoading
+                            }
                           >
                             <SelectTrigger id="edit-asset-category" className="w-full">
-                              <SelectValue>{getCategoryLabel(editCategory)}</SelectValue>
+                              <SelectValue>{editCategory}</SelectValue>
                             </SelectTrigger>
                             <SelectContent>
-                              {![
-                                ...FURNITURE_CATEGORY_OPTIONS,
-                                ...FURNITURE_SPECIAL_CATEGORIES,
-                              ].some(([value]) => value === editCategory) && (
-                                <SelectItem value={editCategory} disabled>
-                                  {getCategoryLabel(editCategory)}
-                                </SelectItem>
-                              )}
-                              {FURNITURE_CATEGORY_OPTIONS.map(([value, label]) => (
+                              {editCategoryOptions.map((value) => (
                                 <SelectItem key={value} value={value}>
-                                  {label}
-                                </SelectItem>
-                              ))}
-                              {FURNITURE_SPECIAL_CATEGORIES.map(([value, label]) => (
-                                <SelectItem key={value} value={value}>
-                                  {label}
+                                  {value}
                                 </SelectItem>
                               ))}
                             </SelectContent>

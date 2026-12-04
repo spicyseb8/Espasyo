@@ -16,6 +16,10 @@ import { listProjectsUsingAsset } from "./asset-project-usage.js";
 import { requireRole } from "./authorization.js";
 import { createNotification, getAdminRecipientUids } from "./notification-service.js";
 import {
+  validateDiffuseImageUpload,
+  validateGlbUpload,
+} from "./asset-upload-validation.js";
+import {
   buildAssetCategoryRecord,
   getAssetCategoryDocumentId,
 } from "./asset-category.js";
@@ -378,6 +382,17 @@ router.post(
 
       const modelFile = getUploadedFile(uploadedFiles, "modelFile");
       const diffuseFile = getUploadedFile(uploadedFiles, "diffuseFile");
+      if (modelFile && assetType !== "furniture") {
+        throw new Error("GLB models can only be uploaded for furniture.");
+      }
+      if (diffuseFile && assetType === "furniture") {
+        throw new Error("Furniture accepts GLB model files only.");
+      }
+      const modelContentType = validateGlbUpload(modelFile);
+      const diffuseContentType =
+        assetType === "floor"
+          ? validateDiffuseImageUpload(diffuseFile)
+          : null;
 
       // Physical material dimensions are received in meters.
       let floorLength;
@@ -510,11 +525,6 @@ router.post(
           throw new Error("Upload a GLB model for furniture.");
         }
 
-        if (
-          path.extname(modelFile.originalname).toLowerCase() !== ".glb"
-        ) {
-          throw new Error("Furniture models must be GLB files.");
-        }
       }
 
       if (assetType === "floor" && !diffuseFile) {
@@ -529,7 +539,9 @@ router.post(
         throw new Error("Walls need a diffuse texture or a valid color.");
       }
 
-      validateImage(diffuseFile, "Diffuse texture");
+      if (assetType !== "floor") {
+        validateImage(diffuseFile, "Diffuse texture");
+      }
       const roughness = parseOptionalNumber(
         req.body.roughness,
         0.8,
@@ -560,7 +572,7 @@ router.post(
       const assetId = await reserveAssetId(assetType);
       const folder = getAssetStorageFolder(assetType, category);
 
-      const uploadFile = async (file, role) => {
+      const uploadFile = async (file, role, contentType) => {
         if (!file) return null;
 
         const extension = path.extname(file.originalname).toLowerCase();
@@ -574,7 +586,9 @@ router.post(
           resumable: false,
           metadata: {
             contentType:
-              file.mimetype || "application/octet-stream",
+              contentType ||
+              file.mimetype ||
+              "application/octet-stream",
             cacheControl: "public, max-age=31536000",
           },
         });
@@ -586,8 +600,8 @@ router.post(
         modelPath,
         diffusePath,
       ] = await Promise.all([
-        uploadFile(modelFile, "model"),
-        uploadFile(diffuseFile, "diffuse"),
+        uploadFile(modelFile, "model", modelContentType),
+        uploadFile(diffuseFile, "diffuse", diffuseContentType),
       ]);
 
       let thumbnailPath = null;

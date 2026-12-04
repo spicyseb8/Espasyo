@@ -9,9 +9,6 @@ import type { Asset } from "../../../assets/Asset";
 import useEditor from "../../../context/editor/useEditor";
 import { BuildTool } from "../../../context/BuildTool";
 import { getFurnitureAssets } from "../../../engine/furniture/FirebaseFurnitureLibrary";
-import {
-    FURNITURE_CATEGORY_SECTIONS,
-} from "../../../engine/furniture/FurnitureCategory";
 import { getFurnitureCategoryIconKeys } from "../../../engine/furniture/categoryIcons";
 import { useAssetFavorites } from "../../../context/useAssetFavorites";
 import { getCategoryIcon } from "../../../../../shared/categoryIcons";
@@ -99,7 +96,7 @@ export default function FurniturePanel({ onClose }: Props) {
     const furnitureCategories = useMemo(
         () => buildFurnitureSidebarCategories(
             furnitureAssets.map((asset) => asset.furnitureCategory),
-            FURNITURE_CATEGORY_SECTIONS,
+            [],
             categoryIconKeys
         ),
         [categoryIconKeys, furnitureAssets]
