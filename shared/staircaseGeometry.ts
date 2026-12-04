@@ -562,6 +562,72 @@ export interface StairFootprintPoint {
     z: number;
 }
 
+export interface StaircasePlanFootprint {
+    id: string;
+    corners: StairFootprintPoint[];
+}
+
+export function getStaircasePlanFootprints(
+    staircase: StaircaseDimensions & {
+        position: { x: number; y: number; z: number };
+        rotationY: number;
+    }
+): StaircasePlanFootprint[] {
+    const geometry = calculateStaircaseGeometry(staircase);
+    const cosine = Math.cos(staircase.rotationY);
+    const sine = Math.sin(staircase.rotationY);
+    const transform = (point: StairFootprintPoint): StairFootprintPoint => ({
+        x: staircase.position.x + point.x * cosine + point.z * sine,
+        z: staircase.position.z - point.x * sine + point.z * cosine
+    });
+
+    return [
+        ...geometry.flights.map(flight => {
+            const perpendicular = { x: -flight.direction.z, z: flight.direction.x };
+            const halfWidth = flight.width / 2;
+            const start = flight.start;
+            const end = {
+                x: start.x + flight.direction.x * flight.run,
+                z: start.z + flight.direction.z * flight.run
+            };
+            return {
+                id: flight.id,
+                corners: [
+                    transform({
+                        x: start.x - perpendicular.x * halfWidth,
+                        z: start.z - perpendicular.z * halfWidth
+                    }),
+                    transform({
+                        x: end.x - perpendicular.x * halfWidth,
+                        z: end.z - perpendicular.z * halfWidth
+                    }),
+                    transform({
+                        x: end.x + perpendicular.x * halfWidth,
+                        z: end.z + perpendicular.z * halfWidth
+                    }),
+                    transform({
+                        x: start.x + perpendicular.x * halfWidth,
+                        z: start.z + perpendicular.z * halfWidth
+                    })
+                ]
+            };
+        }),
+        ...geometry.landings.map((landing, index) => {
+            const halfX = landing.size.x / 2;
+            const halfZ = landing.size.z / 2;
+            return {
+                id: `landing-${index + 1}`,
+                corners: [
+                    transform({ x: landing.center.x - halfX, z: landing.center.z - halfZ }),
+                    transform({ x: landing.center.x + halfX, z: landing.center.z - halfZ }),
+                    transform({ x: landing.center.x + halfX, z: landing.center.z + halfZ }),
+                    transform({ x: landing.center.x - halfX, z: landing.center.z + halfZ })
+                ]
+            };
+        })
+    ];
+}
+
 export function getStaircaseFootprint(
     position: { x: number; z: number },
     width: number,

@@ -1,0 +1,362 @@
+/* AdminFloorPlan2D — calm, native-feeling redesign.
+   Drop-in replacement: same class names, no JSX changes required. */
+
+.admin-floorplan-2d {
+    --fp-accent: #1383bd;
+    --fp-accent-soft: rgba(19, 131, 189, 0.12);
+    --fp-text: #1c1c1e;
+    --fp-text-2: #6c6c70;
+    --fp-hairline: rgba(60, 60, 67, 0.14);
+    --fp-material: rgba(255, 255, 255, 0.72);
+    --fp-material-solid: #ffffff;
+    --fp-danger: #d70015;
+    --fp-warn: #b25e00;
+    --fp-ok: #1f8a4c;
+    --fp-radius: 14px;
+    --fp-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.1);
+    --fp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #fbfbfa;
+    color: var(--fp-text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.35;
+    letter-spacing: -0.005em;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Canvas ---------- */
+.admin-floorplan-2d-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    outline: none;
+    touch-action: none;
+    user-select: none;
+    cursor: default;
+}
+.admin-floorplan-2d-canvas:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--fp-accent);
+}
+.admin-floorplan-2d-canvas.tool-wall,
+.admin-floorplan-2d-canvas.tool-split,
+.admin-floorplan-2d-canvas.tool-room,
+.admin-floorplan-2d-canvas.tool-staircase { cursor: crosshair; }
+.admin-floorplan-2d.is-readonly .admin-floorplan-2d-canvas { cursor: grab; }
+
+.admin-floorplan-endpoint { cursor: grab; transition: r 0.12s var(--fp-ease); }
+.admin-floorplan-endpoint:active { cursor: grabbing; }
+.admin-floorplan-endpoint-handle { cursor: grab; }
+.admin-floorplan-endpoint-handle:active { cursor: grabbing; }
+.admin-floorplan-wall-hit { cursor: grab; }
+.admin-floorplan-wall-hit:active { cursor: grabbing; }
+.admin-floorplan-corner-target { cursor: grab; }
+.admin-floorplan-corner-target:active { cursor: grabbing; }
+.admin-floorplan-cursor circle { fill: none; stroke: var(--fp-accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.admin-floorplan-cursor path { fill: none; stroke: var(--fp-accent); stroke-width: 1px; vector-effect: non-scaling-stroke; opacity: 0.7; }
+ .admin-floorplan-dimension-label-overlay,
+.admin-floorplan-area-label-overlay {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+.admin-floorplan-dimension-label {
+    position: absolute;
+    display: block;
+    transform: translate(-50%, -50%);
+    direction: ltr;
+    unicode-bidi: isolate;
+    writing-mode: horizontal-tb;
+    white-space: nowrap;
+    min-width: 24px;
+    height: 18px;
+    padding: 0 6px;
+    border: 1px solid;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    letter-spacing: 0;
+    text-align: center;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+    pointer-events: none;
+}
+.admin-floorplan-area-label {
+    position: absolute;
+    display: block;
+    transform: translate(-50%, -50%);
+    direction: ltr;
+    unicode-bidi: isolate;
+    writing-mode: horizontal-tb;
+    white-space: nowrap;
+    color: #334155;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0;
+    text-align: center;
+    text-shadow: -1.5px 0 #fff, 1.5px 0 #fff, 0 -1.5px #fff, 0 1.5px #fff;
+    pointer-events: none;
+}
+.admin-floorplan-stair, .admin-floorplan-landing { cursor: pointer; }
+.admin-floorplan-issue-marker.is-focused circle { stroke: #fff; stroke-width: 0.03px; }
+.admin-floorplan-dimensions { font-variant-numeric: tabular-nums; }
+
+/* ---------- Shared floating material ---------- */
+.admin-floorplan-toolbar,
+.admin-floorplan-validation,
+.admin-floorplan-properties,
+.admin-floorplan-material-warning,
+.admin-floorplan-stair-preview-status {
+    position: absolute;
+    background: var(--fp-material);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+    border: 0.5px solid var(--fp-hairline);
+    box-shadow: var(--fp-shadow);
+}
+
+/* ---------- View controls (middle-left) ---------- */
+.admin-floorplan-toolbar {
+    top: 50%;
+    left: 12px;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 999px;
+}
+.admin-floorplan-toolbar button {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--fp-text-2);
+    cursor: pointer;
+    transition: background-color 0.18s var(--fp-ease), color 0.18s var(--fp-ease), transform 0.18s var(--fp-ease);
+}
+.admin-floorplan-toolbar button:hover:not(:disabled) { background: rgba(60, 60, 67, 0.08); color: var(--fp-text); }
+.admin-floorplan-toolbar button:active:not(:disabled) { transform: scale(0.92); }
+.admin-floorplan-toolbar button:focus-visible { outline: 2px solid var(--fp-accent); outline-offset: 1px; }
+.admin-floorplan-toolbar button:disabled { opacity: 0.35; cursor: default; }
+.admin-floorplan-toolbar .admin-floorplan-tool.active { background: var(--fp-accent); color: #fff; }
+.admin-floorplan-toolbar-divider { width: 0.5px; height: 18px; margin: 0 4px; background: var(--fp-hairline); }
+
+/* ---------- Banners (under toolbar / top-left) ---------- */
+.admin-floorplan-stair-preview-status {
+    top: 60px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: min(520px, calc(100% - 32px));
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-weight: 500;
+    color: var(--fp-ok);
+    pointer-events: none;
+}
+.admin-floorplan-stair-preview-status.warning { color: var(--fp-warn); }
+.admin-floorplan-stair-preview-status.error { color: var(--fp-danger); }
+
+.admin-floorplan-material-warning {
+    top: 12px;
+    left: 12px;
+    max-width: 280px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    font-size: 12px;
+    color: var(--fp-warn);
+}
+
+/* ---------- Validation (bottom left) ---------- */
+.admin-floorplan-validation {
+    bottom: 16px;
+    left: 12px;
+    width: 300px;
+    max-width: calc(100% - 24px);
+    border-radius: var(--fp-radius);
+    overflow: hidden;
+}
+.admin-floorplan-validation header { margin: 0; }
+.admin-floorplan-validation-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    background: transparent;
+    color: var(--fp-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.admin-floorplan-validation-toggle:focus-visible { outline: 2px solid var(--fp-accent); outline-offset: -2px; }
+.admin-floorplan-validation-toggle strong { font-weight: 600; }
+.admin-floorplan-validation-toggle > span {
+    margin-left: auto;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--fp-ok);
+}
+.admin-floorplan-validation-toggle > span.has-errors { color: var(--fp-danger); }
+.admin-floorplan-validation-toggle svg { color: var(--fp-text-2); transition: transform 0.28s var(--fp-ease); }
+.admin-floorplan-validation-toggle svg.is-expanded { transform: rotate(180deg); }
+
+.admin-floorplan-validation-list {
+    display: flex;
+    flex-direction: column;
+    max-height: min(280px, 40vh);
+    overflow-y: auto;
+    border-top: 0.5px solid var(--fp-hairline);
+}
+.admin-floorplan-validation-list[hidden] { display: none; }
+.admin-floorplan-validation-empty { margin: 0; padding: 14px 12px; color: var(--fp-text-2); }
+.admin-floorplan-validation-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 12px 9px 14px;
+    border: 0;
+    border-bottom: 0.5px solid var(--fp-hairline);
+    border-left: 3px solid transparent;
+    background: transparent;
+    color: var(--fp-text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s var(--fp-ease);
+}
+.admin-floorplan-validation-item:last-child { border-bottom: 0; }
+.admin-floorplan-validation-item:hover { background: rgba(60, 60, 67, 0.06); }
+.admin-floorplan-validation-item:focus-visible { outline: 2px solid var(--fp-accent); outline-offset: -2px; }
+.admin-floorplan-validation-item.error { border-left-color: var(--fp-danger); }
+.admin-floorplan-validation-item.warning { border-left-color: #f5a300; }
+.admin-floorplan-validation-item.is-focused { background: var(--fp-accent-soft); }
+.admin-floorplan-validation-floor {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--fp-text-2);
+}
+
+/* ---------- Properties (bottom center, above readout) ---------- */
+.admin-floorplan-properties {
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    max-width: calc(100% - 24px);
+    padding: 8px 10px 8px 14px;
+    border-radius: var(--fp-radius);
+    animation: fp-rise 0.32s var(--fp-ease);
+}
+.admin-floorplan-properties label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--fp-text-2);
+    font-size: 12px;
+    font-weight: 500;
+}
+.admin-floorplan-length-input {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    height: 30px;
+    border-radius: 8px;
+    background: rgba(118, 118, 128, 0.12);
+    color: var(--fp-text);
+    transition: box-shadow 0.15s var(--fp-ease), background-color 0.15s var(--fp-ease);
+}
+.admin-floorplan-length-input:focus-within { background: #fff; box-shadow: 0 0 0 2px var(--fp-accent); }
+.admin-floorplan-length-input input {
+    width: 64px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+.admin-floorplan-length-input input::-webkit-outer-spin-button,
+.admin-floorplan-length-input input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.admin-floorplan-length-input span { color: var(--fp-text-2); font-size: 12px; }
+
+.admin-floorplan-properties > button {
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 8px;
+    background: rgba(118, 118, 128, 0.12);
+    color: var(--fp-accent);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s var(--fp-ease), transform 0.15s var(--fp-ease);
+}
+.admin-floorplan-properties > button:hover:not(:disabled) { background: rgba(118, 118, 128, 0.2); }
+.admin-floorplan-properties > button:active:not(:disabled) { transform: scale(0.96); }
+.admin-floorplan-properties > button:focus-visible { outline: 2px solid var(--fp-accent); outline-offset: 1px; }
+.admin-floorplan-properties > button:disabled { opacity: 0.4; cursor: default; }
+/* Destructive action: always the last button in the panel */
+.admin-floorplan-properties > button:last-of-type { color: var(--fp-danger); }
+.admin-floorplan-properties > button:last-of-type:hover:not(:disabled) { background: rgba(215, 0, 21, 0.12); }
+
+.admin-floorplan-stair-rise,
+.admin-floorplan-landing-label {
+    color: var(--fp-text-2);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.admin-floorplan-landing-label { color: var(--fp-text); font-weight: 600; }
+
+/* ---------- Motion & accessibility ---------- */
+@keyframes fp-rise {
+    from { opacity: 0; transform: translate(-50%, 8px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@media (max-width: 860px) {
+    .admin-floorplan-validation { width: 260px; }
+}
+@media (max-width: 620px) {
+    .admin-floorplan-validation { top: 60px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .admin-floorplan-2d * { transition-duration: 0.01ms !important; animation: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+    .admin-floorplan-toolbar,
+    .admin-floorplan-validation,
+    .admin-floorplan-properties,
+    .admin-floorplan-material-warning,
+    .admin-floorplan-stair-preview-status {
+        background: var(--fp-material-solid);
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+}
+@media (prefers-contrast: more) {
+    .admin-floorplan-2d { --fp-hairline: rgba(60, 60, 67, 0.5); --fp-text-2: #3a3a3c; }
+}

@@ -81,11 +81,14 @@ interface AdminStructureSceneProps {
     staircasePreview?: {
         stair: ProceduralStaircaseData;
         valid: boolean;
-        validationMessage?: string | null;
     } | null;
     staircaseFootprint?: {
         corners: Array<{ x: number; z: number }>;
         valid: boolean;
+    } | null;
+    destinationOutline?: {
+        corners: Array<{ x: number; z: number }>;
+        walls: StructureWall[];
     } | null;
     landingPreview?: {
         landing: StaircaseLandingData;
@@ -502,6 +505,7 @@ export default function AdminStructureScene({
     staircasePreview = null,
     staircaseFootprint = null,
     landingPreview = null,
+    destinationOutline = null,
     onMoveSelectedElement,
     onDuplicateSelectedElement,
     onRemoveSelectedElement,
@@ -927,7 +931,6 @@ export default function AdminStructureScene({
                         stair={staircasePreview.stair}
                         preview
                         valid={staircasePreview.valid}
-                        validationMessage={staircasePreview.validationMessage}
                     />
                 )}
                 {staircaseFootprint && (
@@ -945,6 +948,26 @@ export default function AdminStructureScene({
                         depthTest={false}
                         raycast={() => null}
                     />
+                )}
+                {destinationOutline && (
+                    <>
+                        {destinationOutline.walls.map(wall => (
+                            <Line
+                                key={`destination-outline-${wall.id}`}
+                                points={[
+                                    new Vector3(wall.start.position.x, 0.045, wall.start.position.z),
+                                    new Vector3(wall.end.position.x, 0.045, wall.end.position.z)
+                                ]}
+                                color="#7c3aed"
+                                lineWidth={2}
+                                dashed
+                                dashSize={0.12}
+                                gapSize={0.08}
+                                depthTest={false}
+                                raycast={() => null}
+                            />
+                        ))}
+                    </>
                 )}
                 {landingPreview && (
                     <AdminStaircaseLandingMarker

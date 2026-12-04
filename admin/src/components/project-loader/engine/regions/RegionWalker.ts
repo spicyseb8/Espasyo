@@ -258,70 +258,27 @@ export function walkRegions(
                     // Geometry information
                     //--------------------------------------------------
 
-                    const area =
-                        Math.abs(
-                            polygonArea(
-                                polygon
-                            )
-                        );
+                    // This traversal's X/Z winding makes bounded faces have negative signed area.
+                    const signedArea = polygonArea(polygon);
+                    if (polygon.length >= 3 && signedArea < -0.01) {
+                        const region: Region = {
+                            id: createRegionId(polygon),
+                            corners: polygon,
+                            walls,
+                            parentRegionId: null,
+                            childRegionIds: [],
+                            adjacentRegionIds: [],
+                            boundaryLoops: [{
+                                corners: polygon,
+                                wallIds: Array.from(wallIds)
+                            }],
+                            area: Math.abs(signedArea),
+                            perimeter: polygonPerimeter(polygon),
+                            relationshipSummary: []
+                        };
 
-                    const perimeter =
-                        polygonPerimeter(
-                            polygon
-                        );
-
-                    //--------------------------------------------------
-                    // Create region
-                    //--------------------------------------------------
-
-                    const region:
-                        Region = {
-
-                        id:
-                            createRegionId(
-                                polygon
-                            ),
-
-                        corners:
-                            polygon,
-
-                        walls,
-
-                        parentRegionId:
-                            null,
-
-                        childRegionIds:
-                            [],
-
-                        adjacentRegionIds:
-                            [],
-
-                        boundaryLoops: [
-                            {
-
-                                corners:
-                                    polygon,
-
-                                wallIds:
-                                    Array.from(
-                                        wallIds
-                                    )
-
-                            }
-                        ],
-
-                        area,
-
-                        perimeter,
-
-                        relationshipSummary:
-                            []
-
-                    };
-
-                    regions.push(
-                        region
-                    );
+                        regions.push(region);
+                    }
 
                     break;
 

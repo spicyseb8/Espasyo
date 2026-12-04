@@ -6,6 +6,7 @@ import {
     calculateStaircaseDimensionsForFootprint,
     calculateStaircaseGeometry,
     getStaircaseFootprint,
+    getStaircasePlanFootprints,
     validateStaircaseDimensions
 } from "../../../../shared/staircaseGeometry.ts";
 
@@ -96,6 +97,36 @@ test("footprint rotates around its lower endpoint in the floor coordinate system
     assert.ok(Math.abs(footprint[1].z + 1) < 1e-10);
     assert.ok(Math.abs(footprint[2].x - 3) < 1e-10);
     assert.ok(Math.abs(footprint[2].z + 1) < 1e-10);
+});
+
+test("plan footprints follow straight, L-shaped, U-shaped and rotated stair geometry", () => {
+    const straight = getStaircasePlanFootprints({
+        ...dimensions,
+        position: { x: 2, y: 0, z: 3 },
+        rotationY: 0
+    });
+    assert.equal(straight.length, 1);
+    assert.deepEqual(straight[0].corners[0], { x: 2, z: 2.4 });
+    assert.deepEqual(straight[0].corners[1], { x: 5.08, z: 2.4 });
+
+    for (const shape of ["l-shaped", "u-shaped"]) {
+        const footprints = getStaircasePlanFootprints({
+            width: 2.4,
+            totalRise: 2.8,
+            riserCount: 16,
+            treadDepth: 4 / 15,
+            shape,
+            turnDirection: "right",
+            position: { x: 2, y: 0, z: 3 },
+            rotationY: Math.PI / 2
+        });
+        assert.equal(footprints.length, 3);
+        assert.ok(footprints.every(footprint => footprint.corners.length === 4));
+        assert.ok(footprints.flatMap(footprint => footprint.corners)
+            .every(point => Number.isFinite(point.x) && Number.isFinite(point.z)));
+        assert.ok(footprints.flatMap(footprint => footprint.corners)
+            .some(point => Math.abs(point.x - 2) > 0.1));
+    }
 });
 
 test("railing rails ascend between vertical posts and mirror across the stair width", () => {

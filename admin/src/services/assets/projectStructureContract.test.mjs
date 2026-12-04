@@ -110,6 +110,124 @@ test("multi-floor serialization and loading preserve independent geometry and le
     assert.equal(legacy.floors[0].structure.corners[0].id, "first-corner");
 });
 
+test("serialization round-trip preserves structural relationships and unrecognized floor data", () => {
+    const source = createManagedStructure("project-1", "Plan", "client-1");
+    source.layoutConfirmed = true;
+    source.wallThickness = 0.22;
+    source.wallHeight = 2.6;
+    source.siteMetadata = { surveyId: "survey-17" };
+    source.corners = [{ id: "corner-a", position: { x: 0, y: 0, z: 0 } }];
+    source.walls = [{
+        id: "wall-a",
+        start: { id: "corner-a", position: { x: 0, y: 0, z: 0 } },
+        end: { id: "corner-b", position: { x: 4, y: 0, z: 0 } }
+    }];
+    source.doors = [{
+        id: "door-a",
+        assetId: "door-asset",
+        wallId: "wall-a",
+        position: { x: 1, y: 0, z: 0 },
+        rotationY: 0,
+        width: 0.9,
+        height: 2.1,
+        depth: 0.1,
+        hardwareFinish: "brushed-nickel"
+    }];
+    source.windows = [{
+        id: "window-a",
+        assetId: "window-asset",
+        wallId: "wall-a",
+        position: { x: 2, y: 1, z: 0 },
+        rotationY: 0,
+        width: 1.2,
+        height: 1.2,
+        depth: 0.1
+    }];
+    source.openings = [{
+        id: "opening-a",
+        wallId: "wall-a",
+        position: { x: 3, y: 0, z: 0 },
+        rotationY: 0,
+        width: 0.8,
+        height: 2,
+        depth: 0.15,
+        shape: "rectangle"
+    }];
+    source.floorFinishes = { roomA: "oak" };
+    source.wallFinishes = { roomA: { "wall-a": "plaster" } };
+    source.furniture = [{ id: "furniture-a", customCatalogField: "kept" }];
+    source.stairs = [{
+        id: "stair-a",
+        floorId: "floor-one",
+        destinationFloorId: "floor-two",
+        stairConnectionId: "connection-a",
+        position: { x: 2, y: 0, z: 2 },
+        rotationY: 0,
+        width: 1.2,
+        totalRise: 2.45,
+        riserCount: 14,
+        treadDepth: 0.28,
+        shape: "straight"
+    }];
+
+    const firstFloor = createManagedEditorFloor(source, 0, "floor-one");
+    const secondStructure = createManagedStructure("project-1", "Plan", "client-1");
+    secondStructure.stairLandings = [{
+        id: "landing-a",
+        stairId: "stair-a",
+        stairConnectionId: "connection-a",
+        floorId: "floor-two",
+        position: { x: 2, y: 2.45, z: 2 },
+        rotationY: 0,
+        width: 1.2,
+        run: 1.2
+    }];
+    const secondFloor = createManagedEditorFloor(secondStructure, 1, "floor-two");
+    const serialized = serializeManagedStructureProject(
+        [firstFloor, secondFloor],
+        "floor-one",
+        "Plan",
+        "2026-10-29T00:00:00.000Z"
+    );
+    const loaded = loadManagedEditorFloors(serialized);
+    loaded.floors[0].structure.stairs[0].flights[0].inspectionTag = "checked";
+    const roundTrip = serializeManagedStructureProject(
+        loaded.floors,
+        loaded.activeFloorId,
+        "Plan",
+        "2026-10-29T00:00:00.000Z"
+    );
+
+    const savedFirst = roundTrip.floors[0].structure;
+    assert.equal(savedFirst.layoutConfirmed, true);
+    assert.equal(savedFirst.wallThickness, 0.22);
+    assert.equal(savedFirst.siteMetadata.surveyId, "survey-17");
+    assert.equal(savedFirst.corners[0].id, "corner-a");
+    assert.equal(savedFirst.walls[0].id, "wall-a");
+    assert.equal(savedFirst.doors[0].id, "door-a");
+    assert.equal(savedFirst.doors[0].hardwareFinish, "brushed-nickel");
+    assert.equal(savedFirst.doors[0].wallId, "wall-a");
+    assert.equal(savedFirst.windows[0].id, "window-a");
+    assert.equal(savedFirst.openings[0].id, "opening-a");
+    assert.equal(savedFirst.furniture[0].customCatalogField, "kept");
+    assert.equal(savedFirst.floorFinishes.roomA, "oak");
+    assert.equal(savedFirst.wallFinishes.roomA["wall-a"], "plaster");
+    assert.equal(savedFirst.stairs[0].totalRise, 2.45);
+    assert.equal(savedFirst.stairs[0].destinationFloorId, "floor-two");
+    assert.equal(savedFirst.stairs[0].stairConnectionId, "connection-a");
+    assert.equal(savedFirst.stairs[0].flights[0].inspectionTag, "checked");
+    assert.equal(roundTrip.floors[1].structure.stairLandings[0].id, "landing-a");
+    assert.equal(roundTrip.floors[1].structure.stairLandings[0].stairConnectionId, "connection-a");
+    assert.equal(roundTrip.projectId, "project-1");
+
+    const legacyConfirmed = createManagedStructure("legacy", "Legacy plan", "client-1");
+    legacyConfirmed.layoutConfirmed = true;
+    assert.equal(
+        loadManagedEditorFloors(legacyConfirmed).floors[0].structure.layoutConfirmed,
+        true
+    );
+});
+
 test("blank floor initialization creates empty independent structural collections and unique floor IDs", () => {
     const projectId = "project-1";
     const ownerId = "client-1";
