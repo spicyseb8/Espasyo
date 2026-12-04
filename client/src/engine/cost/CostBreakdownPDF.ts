@@ -120,7 +120,7 @@ export function getCostBreakdownFloors(
 export function downloadCostBreakdownPdf(
     estimate: CostEstimate,
     projectName: string,
-    projectId?: string | null
+    _projectId?: string | null
 ): void {
     const doc = new jsPDF({
         orientation: "portrait",
@@ -187,14 +187,6 @@ export function downloadCostBreakdownPdf(
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
     doc.setTextColor(95, 99, 91);
-
-    doc.text(
-        projectId
-            ? `Project ID: ${projectId}`
-            : "Project ID: Not assigned",
-        margin,
-        47
-    );
 
     doc.text(
         `Cost items: ${estimate.items.length}`,

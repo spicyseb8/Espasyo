@@ -482,7 +482,7 @@ function ModalBody({
                         )}
                     </div>}
 
-                    {!isDesignVariant && <div>
+                    {!isDesignVariant && !isApproved && <div>
                         <dt className="text-xs text-muted-foreground">Deadline (Philippine time)</dt>
                         <dd className="mt-1">
                             {!editingDeadline ? (

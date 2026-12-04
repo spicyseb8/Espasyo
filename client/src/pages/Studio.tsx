@@ -46,9 +46,7 @@ interface StudioItem {
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-// Put the hero image in /public (e.g. /public/studio-hero.jpg) and point this at it.
-const STUDIO_HERO_IMAGE = `${import.meta.env.BASE_URL}background/studio-bg.jpg`;
-const HERO_SURFACE = "#f4f4f2"; // should match the image's light background
+const HERO_SURFACE = "#f4f4f2";
 
 // ---------------------------------------------------------------------------
 // Date helpers
@@ -117,8 +115,6 @@ function StudioHero({
   loading: boolean;
 }) {
   const [mounted, setMounted] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
     const id = requestAnimationFrame(() => setMounted(true));
@@ -131,22 +127,6 @@ function StudioHero({
       className="relative w-full overflow-hidden"
       style={{ backgroundColor: HERO_SURFACE }}
     >
-      <div className="absolute right-8 top-1/2 hidden h-[180px] w-[260px] -translate-y-1/2 md:block">
-        {!imageFailed && (
-          <img
-            src={STUDIO_HERO_IMAGE}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            onLoad={() => setImageLoaded(true)}
-            onError={() => setImageFailed(true)}
-            className={`h-full w-full object-contain object-right transition-all duration-1000 ease-out motion-reduce:transition-none ${
-              imageLoaded ? "scale-100 opacity-100" : "scale-105 opacity-0"
-            }`}
-          />
-        )}
-      </div>
-
       <div className="relative z-10 mx-auto w-full max-w-[1400px] px-6 pb-5 pt-20 md:px-10 md:pt-[78px]">
         <div
           className={`transition-all duration-700 ease-out motion-reduce:transition-none md:max-w-[58%] ${

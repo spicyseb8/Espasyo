@@ -174,7 +174,7 @@ function prepareCostItem(
 export async function downloadAdminCostBreakdownPDF(
     projectData: unknown,
     projectName: string,
-    projectId: string
+    _projectId: string
 ): Promise<void> {
     if (!isSavedProjectData(projectData)) {
         throw new Error("The saved project JSON is invalid.");
@@ -240,8 +240,6 @@ export async function downloadAdminCostBreakdownPDF(
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7.5);
     doc.setTextColor(95, 99, 91);
-
-    doc.text(`Project ID: ${projectId}`, margin, 47);
 
     doc.text(
         `Cost items: ${preparedItems.length}`,
